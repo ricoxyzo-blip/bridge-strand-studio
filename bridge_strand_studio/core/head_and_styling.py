@@ -302,17 +302,18 @@ def generate_styled_santa_strands(
     rand_scale = 0.85 + 0.30 * (0.5 + 0.5 * np.cos(seed * 5.7))
 
     # Smooth continuous mustache blend factor around philtrum/upper lip (zero abrupt step/shelf!)
-    u_m = np.clip((z_bot - (mouth_top_z - 12.0)) / 14.0, 0.0, 1.0)
-    mustache_w = (u_m * u_m * (3.0 - 2.0 * u_m)) * np.exp(-((s_coord / 36.0) ** 2))
+    # Covers BOTH upper philtrum AND sloped upper sides of the mouth arch so mustache sweeps cleanly around mouth!
+    u_m = np.clip((z_bot - (mouth_top_z - 16.0)) / 14.0, 0.0, 1.0)
+    mustache_w = (u_m * u_m * (3.0 - 2.0 * u_m)) * np.exp(-((s_coord / 34.0) ** 2))
     side_sign = np.where(s_coord >= 0.0, 1.0, -1.0)
-    center_prox = np.exp(-((s_coord / 24.0) ** 2))
+    center_prox = np.exp(-((s_coord / 26.0) ** 2))
 
     # Sideburn blend (strands along rear cheeks/sideburns sweep gently downward & slightly forward along jaw!)
     sb_frac = np.clip(np.abs(s_coord) / max(s_max, 1.0), 0.0, 1.0)
 
     pts = np.zeros((n_strands, n_seg + 1, 3), dtype=np.float64)
-    pts[:, 0, 0] = rx - 0.6 * nx
-    pts[:, 0, 1] = ry - 0.6 * ny
+    pts[:, 0, 0] = rx - 0.35 * nx
+    pts[:, 0, 1] = ry - 0.35 * ny
     pts[:, 0, 2] = z_bot + strand_height * 0.5
 
     ds = lengths / n_seg
@@ -325,18 +326,19 @@ def generate_styled_santa_strands(
         bend_angle = (0.24 + 1.28 * (t ** 0.68)) * droop
         wave_rad = curl * 0.26 * np.sin(t * 2.1 * math.pi + phase) * (t ** 0.8) * rand_scale
         wave_tan = curl * 0.22 * np.cos(t * 1.7 * math.pi + phase * 1.3) * (t ** 0.7) * rand_scale
-        # Sideburns sweep slightly forward toward jaw/chin for lush continuous fullness!
-        jaw_gather = -side_sign * (0.18 + 0.14 * sb_frac) * (t ** 0.85) * droop
+        # Sideburns sweep slightly forward toward jaw/chin for lush continuous fullness (muted near mouth!)
+        mouth_clear = np.clip((np.abs(s_coord) - 24.0) / 14.0, 0.0, 1.0)
+        jaw_gather = -side_sign * (0.16 + 0.14 * sb_frac) * mouth_clear * (t ** 0.85) * droop
 
         dir_rad_b = np.cos(bend_angle) + wave_rad
         dir_tan_b = jaw_gather + wave_tan
         dir_z_b = -np.sin(bend_angle) + curl * 0.15 * (t ** 2.2) * np.cos(phase)
 
-        # 2. Upper-lip mustache: sweeps outward left/right AND downward smoothly into cheek beard!
-        sweep = side_sign * (0.55 + 0.55 * center_prox) * (t ** 0.55) * droop
-        m_bend = (0.20 + 1.05 * (t ** 0.78)) * droop
-        m_rad = np.cos(m_bend) * 0.70 + curl * 0.15 * np.sin(t * 1.8 * math.pi + phase)
-        m_droop = -np.sin(m_bend) + curl * 0.14 * (t ** 2.5)
+        # 2. Upper-lip mustache: sweeps outward left/right cleanly PAST mouth corners, then flows into cheek beard!
+        sweep = side_sign * (0.85 + 0.65 * center_prox) * ((1.0 - 0.35 * t) ** 0.5) * droop
+        m_bend = (0.15 + 0.98 * (t ** 0.85)) * droop
+        m_rad = np.cos(m_bend) * 0.68 + curl * 0.14 * np.sin(t * 1.8 * math.pi + phase)
+        m_droop = -np.sin(m_bend) * (0.65 + 0.35 * t) + curl * 0.14 * (t ** 2.5)
 
         dir_rad = (1.0 - mustache_w) * dir_rad_b + mustache_w * m_rad
         dir_tan = (1.0 - mustache_w) * dir_tan_b + mustache_w * (sweep + wave_tan * 0.4)

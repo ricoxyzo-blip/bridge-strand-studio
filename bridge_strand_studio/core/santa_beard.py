@@ -22,6 +22,7 @@ from dataclasses import dataclass, asdict
 from typing import Dict, Any, Tuple, List
 import shapely
 from shapely.geometry import Polygon, Point, box
+from shapely.ops import snap as shapely_snap
 from shapely.prepared import prep
 
 from .mesh_utils import (
@@ -263,6 +264,7 @@ def _build_mask_polygon_sz(p: SantaBeardParams, curve: EllipticalJawCurve) -> Tu
         if not mouth_poly.is_empty:
             poly = poly.difference(mouth_poly)
 
+    poly = poly.simplify(0.015, preserve_topology=True).buffer(0)
     if poly.geom_type == "MultiPolygon":
         poly = max(poly.geoms, key=lambda g: g.area)
     return poly, (eyelet_s, eyelet_z)
@@ -368,20 +370,28 @@ def _earclip_polygon(g: Polygon) -> List[Tuple[Tuple[float, float], Tuple[float,
     max_guard = len(pts) * len(pts) + 50
     while len(idx) > 3 and guard < max_guard:
         guard += 1
-        ear_found = False
         m = len(idx)
+        # First remove any exact collinear/zero-area vertex safely
+        dropped_collinear = False
+        for i in range(m):
+            a, b, c = pts[idx[(i - 1) % m]], pts[idx[i]], pts[idx[(i + 1) % m]]
+            cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if abs(cross) <= 1e-11:
+                idx.pop(i)
+                dropped_collinear = True
+                break
+        if dropped_collinear:
+            continue
+
+        # Delaunay-like quality-maximizing ear selection (eliminates tall skinny needle fans!)
+        best_ear_i = None
+        best_quality = -1.0
         for i in range(m):
             ia, ib, ic = idx[(i - 1) % m], idx[i], idx[(i + 1) % m]
             a, b, c = pts[ia], pts[ib], pts[ic]
             cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-            if abs(cross) <= 1e-11:
-                # Collinear/zero-area ear: safely drop middle vertex
-                idx.pop(i)
-                ear_found = True
-                break
-            if cross < 0:
+            if cross <= 1e-11:
                 continue
-            # Ensure no other vertex lies inside triangle (a, b, c)
             has_inside = False
             for j in range(m):
                 ij = idx[j]
@@ -396,11 +406,19 @@ def _earclip_polygon(g: Polygon) -> List[Tuple[Tuple[float, float], Tuple[float,
                     has_inside = True
                     break
             if not has_inside:
-                tris.append((a, b, c))
-                idx.pop(i)
-                ear_found = True
-                break
-        if not ear_found:
+                ab2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2
+                bc2 = (c[0] - b[0]) ** 2 + (c[1] - b[1]) ** 2
+                ca2 = (a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2
+                quality = cross / max(ab2 + bc2 + ca2, 1e-12)
+                if quality > best_quality:
+                    best_quality = quality
+                    best_ear_i = i
+
+        if best_ear_i is not None:
+            ia, ib, ic = idx[(best_ear_i - 1) % m], idx[best_ear_i], idx[(best_ear_i + 1) % m]
+            tris.append((pts[ia], pts[ib], pts[ic]))
+            idx.pop(best_ear_i)
+        else:
             # Degenerate numerical tie-breaker: clip smallest positive-cross vertex
             best_i = None
             best_c = float("inf")
@@ -507,15 +525,17 @@ def _extrude_polygon_along_curve(
             extended = poly_sz.union(box(z0_min_s, -2.5, z0_max_s, 0.15)).buffer(0)
         else:
             extended = poly_sz
-        poly_inner = extended.buffer(-bevel_w, join_style=1, quad_segs=10).intersection(box(min_s - 1.0, 0.0, max_s + 1.0, max_z + 1.0)).buffer(0)
+        poly_inner = extended.buffer(-bevel_w, join_style=1, quad_segs=10).intersection(box(min_s - 1.0, 0.0, max_s + 1.0, max_z + 1.0)).simplify(0.015, preserve_topology=True).buffer(0)
         poly_bevel = poly_sz.difference(poly_inner).buffer(0)
+        poly_bevel = shapely_snap(poly_bevel, poly_inner, 1e-3).buffer(0)
         # Triangulate BOTH regions using shared vertex map so their seam is 100% shared & watertight!
         tris_inner = _triangulate_poly_strips(poly_inner, s_cuts, min_z, max_z, vert_map, verts_2d)
         tris_bevel = _triangulate_poly_strips(poly_bevel, s_cuts, min_z, max_z, vert_map, verts_2d)
         tris_2d = tris_inner + tris_bevel
     else:
         poly_inner = poly_sz
-        tris_2d = _triangulate_poly_strips(poly_sz, s_cuts, min_z, max_z, vert_map, verts_2d)
+        tris_inner = _triangulate_poly_strips(poly_sz, s_cuts, min_z, max_z, vert_map, verts_2d)
+        tris_2d = tris_inner
 
     n2d = len(verts_2d)
     if n2d == 0 or not tris_2d:
@@ -533,17 +553,23 @@ def _extrude_polygon_along_curve(
         boundary_verts.add(u)
         boundary_verts.add(v)
 
+    inner_verts = set()
+    for a, b, c in tris_inner:
+        inner_verts.add(a)
+        inner_verts.add(b)
+        inner_verts.add(c)
+
     v2 = np.array(verts_2d, dtype=np.float64)
     s_col = v2[:, 0]
     z_col = v2[:, 1]
     ix, iy, nx, ny = curve.eval_s(s_col)
 
-    # ONLY vertices strictly on the OUTER boundary of poly_bevel (with z > 0.05) lift by bevel_w!
-    # Every vertex of poly_inner stays strictly at offset = 0.0 -> ZERO creases or folds on the face!
+    # STRICT ISOLATION: ONLY outer-rim bevel vertices (NEVER any vertex of tris_inner!) lift by bevel_w!
+    # Guarantees 100.0% of poly_inner triangles lie strictly flush at offset = 0.0 (ZERO vertical ridges/creases!).
     inner_offset = np.zeros(n2d, dtype=np.float64)
     if bevel_w > 0.05:
         for vid in boundary_verts:
-            if z_col[vid] > 0.05:
+            if vid not in inner_verts and z_col[vid] > 0.05:
                 inner_offset[vid] = bevel_w
 
     verts_3d = np.empty((2 * n2d, 3), dtype=np.float64)
@@ -605,11 +631,11 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
     curve = EllipticalJawCurve(p.jaw_width, p.jaw_depth, p.wrap_angle_deg)
     mask_poly, (eyelet_s, eyelet_z) = _build_mask_polygon_sz(p, curve)
     mask_v, mask_t = _extrude_polygon_along_curve(
-        mask_poly, curve, p.inner_wall_thickness, strip_step_mm=2.5, comfort_bevel=p.comfort_edge_bevel
+        mask_poly, curve, p.inner_wall_thickness, strip_step_mm=2.0, comfort_bevel=p.comfort_edge_bevel
     )
 
-    # Strand root zone: inset 1.0mm from all rims + keep completely clear of rear ear-loop eyelet tabs!
-    root_zone = mask_poly.buffer(-1.0)
+    # Strand root zone: inset 1.4mm from all rims (gives clean smooth lip margin around mouth & edges!)
+    root_zone = mask_poly.buffer(-1.4)
     if p.strap_holes:
         # Exclude a clean 6mm radius keep-out zone around both ear-loop tabs so cord threads effortlessly!
         for sign in (-1.0, 1.0):

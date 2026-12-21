@@ -1,0 +1,1271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Bridge-Strand Studio — FDM 桥接细丝 / 圣诞老人胡子 3D 模型生成器</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --card: #1e293b;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent2: #22c55e;
+    --warn: #f59e0b;
+    --santa: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    height: 54px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 0 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+  .brand .badge {
+    font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    background: rgba(56,189,248,0.16); color: var(--accent); border: 1px solid rgba(56,189,248,0.35);
+  }
+  .presets { display: flex; gap: 5px; overflow-x: auto; padding: 2px 0; }
+  .preset-btn {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    padding: 4px 8px; border-radius: 6px; font-size: 11.5px; cursor: pointer; white-space: nowrap;
+    transition: all 0.15s;
+  }
+  .preset-btn:hover { border-color: var(--accent); background: #263449; }
+  .preset-btn.active { border-color: var(--accent); background: rgba(56,189,248,0.18); color: #fff; }
+  .main { flex: 1; display: grid; grid-template-columns: 340px 1fr 310px; min-height: 0; }
+  .sidebar, .rightbar {
+    background: var(--panel); overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .sidebar { border-right: 1px solid var(--border); }
+  .rightbar { border-left: 1px solid var(--border); }
+  .mode-tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .mode-tab {
+    background: var(--card); color: var(--muted); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 4px; font-size: 12px; font-weight: 600; cursor: pointer; text-align: center;
+  }
+  .mode-tab.active { background: rgba(56,189,248,0.18); color: #fff; border-color: var(--accent); }
+  .section {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .section h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+  .field-row .val { color: var(--accent); font-weight: 600; font-family: ui-monospace, monospace; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  select, input[type="number"] {
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 8px; font-size: 12px; width: 100%;
+  }
+  .toggle { display: flex; align-items: center; justify-content: space-between; font-size: 12px; cursor: pointer; }
+  .toggle input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+  .btn-primary {
+    background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; border: none;
+    border-radius: 8px; padding: 10px 14px; font-size: 13px; font-weight: 700; cursor: pointer;
+    width: 100%; transition: opacity 0.15s;
+  }
+  .btn-primary:hover { opacity: 0.92; }
+  .btn-export-3mf {
+    background: linear-gradient(135deg, #16a34a, #059669); color: #fff; border: none;
+    border-radius: 8px; padding: 10px 12px; font-size: 13px; font-weight: 700; cursor: pointer; width: 100%;
+  }
+  .btn-export-stl {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 9px 12px; font-size: 12px; font-weight: 600; cursor: pointer; width: 100%;
+  }
+  .btn-export-stl:hover { border-color: var(--accent); }
+  .viewport-wrap { position: relative; background: radial-gradient(circle at 50% 35%, #162033, #090e1a); overflow: hidden; }
+  #glCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  #glCanvas:active { cursor: grabbing; }
+  .hud-top {
+    position: absolute; top: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; pointer-events: none;
+  }
+  .stage-group {
+    display: inline-flex; background: rgba(15,23,42,0.88); backdrop-filter: blur(6px);
+    border: 1px solid var(--border); border-radius: 999px; padding: 2px; gap: 2px; pointer-events: auto;
+  }
+  .stage-btn {
+    background: transparent; border: none; color: var(--muted); padding: 4px 10px;
+    border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.15s;
+  }
+  .stage-btn:hover { color: #fff; }
+  .stage-btn.active { background: var(--accent); color: #082f49; }
+  .stage-btn.active.hot { background: linear-gradient(135deg, #f97316, #ef4444); color: #fff; }
+  .heat-panel {
+    position: absolute; bottom: 68px; right: 12px; width: 224px;
+    background: rgba(15,23,42,0.92); backdrop-filter: blur(8px);
+    border: 1px solid rgba(249,115,22,0.55); border-radius: 10px; padding: 10px 12px;
+    display: none; flex-direction: column; gap: 7px; font-size: 11px; z-index: 5;
+  }
+  .heat-panel.show { display: flex; }
+  .heat-panel h4 { font-size: 11px; color: #fb923c; margin-bottom: 1px; }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(2,6,23,0.78); backdrop-filter: blur(5px);
+    display: none; align-items: center; justify-content: center; z-index: 100; padding: 20px;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    max-width: 680px; width: 100%; max-height: 86vh; overflow-y: auto; padding: 20px 24px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.65); display: flex; flex-direction: column; gap: 14px;
+  }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  .modal-head h2 { font-size: 16px; color: #fff; }
+  .modal-close { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  .guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .guide-box { background: var(--card); border: 1px solid var(--border); border-radius: 9px; padding: 11px 12px; font-size: 12px; line-height: 1.55; color: #e2e8f0; }
+  .guide-box h4 { color: var(--accent); font-size: 12.5px; margin-bottom: 5px; }
+  .step-list { display: flex; flex-direction: column; gap: 8px; }
+  .step-item { background: var(--card); border-left: 3px solid var(--accent); border-radius: 6px; padding: 9px 12px; font-size: 12px; line-height: 1.55; }
+  .step-item strong { color: #fff; }
+  @media (max-width: 960px) {
+    body { height: auto; overflow-y: auto; }
+    header { height: auto; flex-direction: column; align-items: stretch; padding: 10px 12px; gap: 8px; }
+    .main { display: flex; flex-direction: column; }
+    .viewport-wrap { order: -1; height: 56vh; min-height: 360px; }
+    .sidebar, .rightbar { border: none; border-top: 1px solid var(--border); overflow: visible; }
+  }
+  .pill {
+    background: rgba(15,23,42,0.82); backdrop-filter: blur(6px); border: 1px solid var(--border);
+    padding: 5px 10px; border-radius: 999px; font-size: 12px; color: var(--text); pointer-events: auto;
+  }
+  .legend {
+    position: absolute; bottom: 12px; left: 12px; display: flex; gap: 10px;
+    background: rgba(15,23,42,0.82); border: 1px solid var(--border); padding: 6px 12px; border-radius: 8px; font-size: 11px;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 5px; vertical-align: middle; }
+  .loading-overlay {
+    position: absolute; inset: 0; background: rgba(11,17,32,0.55); display: none;
+    align-items: center; justify-content: center; font-size: 15px; font-weight: 600; color: var(--accent);
+  }
+  .loading-overlay.show { display: flex; }
+  .stat-grid { display: grid; grid-template-columns: 1.22fr 1fr; gap: 6px; }
+  .stat-box { background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; min-width: 0; }
+  .stat-box .k { font-size: 10px; color: var(--muted); white-space: nowrap; }
+  .stat-box .v { font-size: 11.5px; font-weight: 700; margin-top: 2px; font-family: ui-monospace, monospace; white-space: nowrap; }
+  .pill-btn {
+    background: rgba(15,23,42,0.86); backdrop-filter: blur(6px); border: 1px solid var(--border);
+    padding: 5px 10px; border-radius: 999px; font-size: 12px; color: var(--text); pointer-events: auto; cursor: pointer;
+    transition: all 0.15s;
+  }
+  .pill-btn:hover { border-color: var(--accent); color: #fff; }
+  .pill-btn.active { border-color: var(--warn); background: rgba(245,158,11,0.2); color: #fde68a; }
+  .warn-box {
+    background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.4); color: #fde68a;
+    border-radius: 7px; padding: 8px; font-size: 11px; line-height: 1.45;
+  }
+  .ok-box {
+    background: rgba(34,197,94,0.12); border: 1px solid rgba(34,197,94,0.4); color: #bbf7d0;
+    border-radius: 7px; padding: 8px; font-size: 11px; line-height: 1.45;
+  }
+  #sliceCanvas {
+    width: 100%; height: 220px; background: #090e1a; border: 1px solid var(--border); border-radius: 8px; display: block;
+  }
+  .dropzone {
+    border: 1px dashed var(--accent); border-radius: 8px; padding: 10px; text-align: center;
+    font-size: 11px; color: var(--muted); cursor: pointer; background: rgba(56,189,248,0.05);
+  }
+  .slicer-kv { display: flex; justify-content: space-between; font-size: 11px; padding: 3px 0; border-bottom: 1px solid rgba(51,65,85,0.5); }
+  .slicer-kv:last-child { border-bottom: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>🧵 Bridge-Strand Studio</span>
+    <span class="badge">FDM 桥接细丝生成器 v1.0</span>
+  </div>
+  <div class="presets">
+    <button class="preset-btn active" onclick="applyPreset('santa_classic', this)">🎅 圣诞老人经典胡</button>
+    <button class="preset-btn" onclick="applyPreset('santa_deluxe', this)">🎅 圣诞超长蓬松胡</button>
+    <button class="preset-btn" onclick="applyPreset('santa_kids', this)">👶 儿童圣诞胡</button>
+    <button class="preset-btn" onclick="applyPreset('grass_dual', this)">🌿 Gridfinity 草坪×2</button>
+    <button class="preset-btn" onclick="applyPreset('rain_mushroom', this)">🌧️ 雨中蘑菇避雨框</button>
+    <button class="preset-btn" onclick="applyPreset('water_boat', this)">⛵ 拱框水面悬浮船</button>
+    <button class="preset-btn" onclick="applyPreset('string_art', this)">🕸️ 框内几何弦艺</button>
+  </div>
+</header>
+
+<div class="main">
+  <!-- LEFT CONTROLS -->
+  <aside class="sidebar">
+    <div class="mode-tabs">
+      <button class="mode-tab active" id="tab-santa_beard" onclick="switchMode('santa_beard')">🎅 胡须/毛发</button>
+      <button class="mode-tab" id="tab-grass_grid" onclick="switchMode('grass_grid')">🌿 草坪/刷毛</button>
+      <button class="mode-tab" id="tab-suspended_scene" onclick="switchMode('suspended_scene')">🌧️ 悬空丝景</button>
+    </div>
+
+    <div id="controlsContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+
+    <button class="btn-primary" onclick="generateNow()">⚡ 重新生成 3D 模型</button>
+  </aside>
+
+  <!-- CENTER 3D VIEWPORT -->
+  <main class="viewport-wrap">
+    <canvas id="glCanvas"></canvas>
+    <div class="hud-top">
+      <div class="pill" id="titlePill">🎅 圣诞老人大胡子</div>
+      <div class="stage-group" id="stageGroup">
+        <button class="stage-btn active" id="stg-print" onclick="setViewStage('print')">🖨️ 打印态</button>
+        <button class="stage-btn" id="stg-cut" onclick="setViewStage('cut')">✂️ 剪墙态</button>
+        <button class="stage-btn" id="stg-styled" onclick="setViewStage('styled')">🔥 热风定型效果</button>
+        <button class="stage-btn" id="stg-jig" onclick="setViewStage('jig')">🧰 定型治具3D</button>
+      </div>
+      <button class="pill-btn" id="toggleHeadBtn" onclick="toggleMannequinHead()">🧑 参考头模+耳绳：关</button>
+      <button class="pill-btn" id="openGuideBtn" onclick="toggleGuideModal(true)" style="border-color:rgba(56,189,248,0.45);color:#7dd3fc;">📖 佩戴与定型指南</button>
+    </div>
+    <div class="heat-panel" id="heatPanel">
+      <h4>🔥 70°C 热水 / 热风定型模拟（真实丝长）</h4>
+      <div class="field">
+        <div class="field-row"><span>软化垂坠度</span><span class="val" id="droopVal">1.00</span></div>
+        <input type="range" id="droopSlider" min="0.2" max="1.3" step="0.05" value="1.00" oninput="onHeatTune()" />
+      </div>
+      <div class="field">
+        <div class="field-row"><span>波浪卷曲蓬松度</span><span class="val" id="curlVal">0.65</span></div>
+        <input type="range" id="curlSlider" min="0.0" max="1.2" step="0.05" value="0.65" oninput="onHeatTune()" />
+      </div>
+      <div style="font-size:10.5px;color:#cbd5e1;line-height:1.45;border-top:1px solid rgba(148,163,184,0.25);padding-top:5px;">
+        💡 推荐 <b>70°C 热水浸 3 秒</b>（绝不化坨）+ 配套分流塞/顺毛梳一抹成型。<br/>
+        <a href="javascript:void(0)" onclick="toggleGuideModal(true)" style="color:#38bdf8;text-decoration:underline;">查看 5 步详细治具用法 →</a>
+      </div>
+    </div>
+    <div class="heat-panel" id="jigPanel" style="border-color:rgba(56,189,248,0.55);width:248px;">
+      <h4 style="color:#38bdf8;">🧰 配套定型治具三件套（~15g 免支撑）</h4>
+      <div style="font-size:11px;color:#e2e8f0;line-height:1.5;">
+        <div>🟠 <b>嘴部八字分流塞</b>：浸热水前从内侧卡入嘴洞，挡嘴不塌、一抹自动中分八字胡。</div>
+        <div style="margin-top:4px;">🔵 <b>宽齿顺毛梳</b>：70°C 软化后从上往下贴面轻梳 2 下，发丝笔直整齐垂坠。</div>
+        <div style="margin-top:4px;">🟣 <b>Ø12mm 卷毛棒</b>：发尾轻绕圆棒过冷水 5 秒，立刻定出圣诞蓬松卷尾。</div>
+      </div>
+      <button class="btn-export-stl" onclick="toggleGuideModal(true)" style="padding:6px 8px;font-size:11px;border-color:var(--accent);color:#7dd3fc;">📖 查看完整佩戴固定与 5 步教程</button>
+    </div>
+    <div class="legend" id="legendBar"></div>
+    <div class="loading-overlay" id="loadingOverlay">正在生成高精度水密 3D 网格…</div>
+  </main>
+
+  <!-- RIGHT INSPECTOR & EXPORT -->
+  <aside class="rightbar">
+    <div class="section">
+      <h3>📤 一键导出打印文件</h3>
+      <button class="btn-export-3mf" onclick="exportFile('3mf')">⬇ 导出 .3MF（含自动切片配置）</button>
+      <button class="btn-export-stl" onclick="exportFile('stl')">⬇ 导出标准水密 .STL</button>
+      <button class="btn-export-stl" id="exportJigBtn" onclick="exportJig()" style="border-color:rgba(249,115,22,0.5);color:#fdba74;">🧰 导出配套定型治具（.3MF）</button>
+      <button class="btn-export-stl" id="guideQuickBtn" onclick="toggleGuideModal(true)" style="font-size:11.5px;color:#93c5fd;">📖 怎么固定佩戴 & 治具怎么用？</button>
+    </div>
+
+    <div class="section">
+      <h3>🛡️ 打印可行性体检</h3>
+      <div class="stat-grid" id="statGrid"></div>
+      <div id="auditMessages"></div>
+    </div>
+
+    <div class="section">
+      <h3>🔍 Z 轴逐层切片透视器</h3>
+      <canvas id="sliceCanvas" width="280" height="200" style="height:200px;"></canvas>
+      <div class="field">
+        <div class="field-row">
+          <span>检查层高 Z</span>
+          <span class="val" id="sliceZVal">22.50 mm</span>
+        </div>
+        <input type="range" id="sliceZSlider" min="0" max="86" step="0.2" value="22.4" oninput="onSliceSlide(this.value)" />
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>⚙️ 推荐切片参数（已写入 3MF）</h3>
+      <div id="slicerSpecList"></div>
+    </div>
+  </aside>
+</div>
+
+<!-- ILLUSTRATED WEARING & STYLING JIG USAGE GUIDE MODAL -->
+<div class="modal-backdrop" id="guideModal" onclick="if(event.target===this) toggleGuideModal(false)">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>📖 圣诞老人胡子：佩戴固定 · 亲肤设计 · 70°C 治具定型全指南</h2>
+      <button class="modal-close" onclick="toggleGuideModal(false)">✕ 关闭</button>
+    </div>
+
+    <div class="guide-grid">
+      <div class="guide-box">
+        <h4>🪢 一、怎么固定佩戴（不下滑、不卡发）</h4>
+        • <b>耳前顶角加厚耳挂孔</b>：两侧鬓角最上后角（紧贴耳朵正前方）各有一个加厚水滴耳扣孔，且周围 6 mm 自动留空无发丝遮挡。<br/>
+        • <b>推荐挂法</b>：穿入普通<b>口罩松紧带 / 2 mm 弹力皮筋</b>打结成环，直接挂在双耳后。顶角斜向上的拉力可把上唇胡须稳稳托在鼻下，说话大笑都不下滑！<br/>
+        • <b>双耳绳更稳</b>：剧烈跑跳可改用一根长松紧带从耳扣绕至后脑勺固定。
+      </div>
+      <div class="guide-box">
+        <h4>😊 二、嘴部与皮肤接触面亲肤防磨设计</h4>
+        • <b>0.55 mm 内侧亲肤倒角</b>：嘴部镂空、鼻下边缘与脸颊贴肤边全部做了平滑内倒角，不割嘴唇、不刮皮肤。<br/>
+        • <b>全封闭光滑内壁</b>：发丝根部只埋入外层 1.0 mm，内侧保留 <b>≥ 0.9 mm 完整光滑壁面</b>，绝无毛刺扎脸。<br/>
+        • <b>鼻下避让弧 + 46 mm 宽嘴洞</b>：顶中留有鼻柱舒适凹槽，张嘴喝水说话无阻力。<br/>
+        • <b>进阶舒适</b>：如需戴一整晚，可在内侧两颊贴两条 3 mm 厚医用海绵条或口罩鼻梁海绵条。
+      </div>
+    </div>
+
+    <h3 style="font-size:13px;color:#fb923c;margin-top:2px;">🧰 三、配套定型治具（分流塞 + 顺毛梳 + 卷毛棒）保姆级 5 步用法</h3>
+    <div class="step-list">
+      <div class="step-item"><strong>步骤 1 · 剪除牺牲墙：</strong>打印完成后，用尖头剪刀或水口钳紧贴最外层 <b>0.65 mm</b> 薄牺牲墙内壁分段剪下并剥离（不要用美工刀硬推，以免扯断发丝）。</div>
+      <div class="step-item"><strong>步骤 2 · 卡入「🟠 嘴部八字分流塞」：</strong>将治具里的分流塞<b>从内侧卡进嘴部镂空</b>，使正面的倒 V 形分流脊正对鼻下人中。它能彻底挡住嘴洞，防止热塑时上唇胡须塌下来封住嘴巴。</div>
+      <div class="step-item"><strong>步骤 3 · 70°C 热水浸 3 秒（比热风枪安全 100 倍）：</strong>准备一盆 <b>68~75°C</b> 热水（刚烧开的沸水兑 1/3 凉水，或饮水机 70°C 冲奶档）。把胡须浸入热水 <b>3 秒</b>——物理锁温绝对不会融化粘坨，且 4,600+ 根细丝受热完全均匀！</div>
+      <div class="step-item"><strong>步骤 4 · 八字分缝 + 「🔵 宽齿顺毛梳」塑形：</strong>取出后趁热，先用手指顺着分流塞的 V 形脊把上唇胡须向左右两侧轻抹展开（配合模型自带 16° 预斜，一抹即出标准八字胡）；再用配套<b>宽齿顺毛梳</b>贴着胡须弧度从上往下轻梳 2~3 次，让全脸胡须顺滑自然垂坠。</div>
+      <div class="step-item"><strong>步骤 5 · 「🟣 Ø12mm 卷毛棒」卷尾 + 冷水锁形：</strong>喜欢圣诞老人蓬松卷毛质感，可将下巴发尾轻绕在卷毛棒上保持 2 秒；随后整副浸入<b>冷水 5 秒</b>（或冷风吹 10 秒）即永久定型！最后取下嘴部塞块、穿好耳绳即可佩戴。</div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ==================== STATE & SCHEMA ====================
+let currentMode = "santa_beard";
+let currentToken = null;
+let currentStats = null;
+let currentBounds = { min: [-60, -40, 0], max: [60, 40, 90] };
+let customStlBase64 = null;
+let customStlName = "";
+
+const PART_COLORS = {
+  inner_mask: [0.95, 0.96, 0.99],
+  base: [0.22, 0.72, 0.35],
+  frame: [0.20, 0.60, 0.90],
+  subject: [0.96, 0.85, 0.45],
+  strands: [0.98, 0.45, 0.45],
+  styled_strands: [0.97, 0.98, 1.00],
+  mannequin_head: [0.87, 0.72, 0.62],
+  ear_straps: [0.92, 0.25, 0.25],
+  sacrificial_wall: [0.96, 0.72, 0.20],
+  parting_plug: [0.98, 0.56, 0.22],
+  beard_comb: [0.22, 0.74, 0.96],
+  curl_rod: [0.68, 0.48, 0.98],
+};
+
+const PART_LABELS = {
+  inner_mask: "主胡须底托（亲肤内倒角）",
+  base: "底座（保留）",
+  frame: "刚性外框（保留）",
+  subject: "内置/导入主体",
+  strands: "水平桥接细丝",
+  styled_strands: "🔥 热塑定型白胡须",
+  mannequin_head: "🧑 人体参考头模（不导出）",
+  ear_straps: "🪢 挂耳松紧绳示意（不导出）",
+  sacrificial_wall: "牺牲墙（打印后剪除）",
+  parting_plug: "🟠 嘴部八字分流塞",
+  beard_comb: "🔵 宽齿顺毛梳",
+  curl_rod: "🟣 Ø12mm 卷毛定型棒",
+};
+
+const SCHEMAS = {
+  santa_beard: [
+    {
+      group: "🎅 全包裹络腮脸型尺寸 (mm)",
+      items: [
+        { k: "jaw_width", label: "两颊耳前内宽 (成人136/儿童114)", type: "range", min: 106, max: 156, step: 2, def: 136 },
+        { k: "jaw_depth", label: "耳前到下巴深度 (延伸至耳际)", type: "range", min: 64, max: 98, step: 2, def: 82 },
+        { k: "wrap_angle_deg", label: "络腮包覆角 (88°直达耳前)", type: "range", min: 60, max: 92, step: 2, def: 88 },
+        { k: "total_height", label: "胡子总高度 (下巴到鼻下)", type: "range", min: 68, max: 108, step: 2, def: 86 },
+        { k: "sideburn_bottom_z", label: "耳前鬓角下沿高度 (≤43°免支撑)", type: "range", min: 16, max: 44, step: 2, def: 34 },
+        { k: "beard_length_center", label: "下巴中心胡须长度 (主跨度)", type: "range", min: 20, max: 56, step: 1, def: 42 },
+        { k: "beard_length_cheek", label: "耳前鬓角胡须长度", type: "range", min: 12, max: 32, step: 1, def: 18 },
+        { k: "comfort_edge_bevel", label: "亲肤内缘 0.55mm 防磨倒角", type: "bool", def: true },
+        { k: "mouth_enabled", label: "开启免支撑嘴部镂空 (45°拱顶)", type: "bool", def: true },
+        { k: "pre_sweep_mustache", label: "上唇八字胡 16° 预斜分缝", type: "bool", def: true },
+        { k: "strap_holes", label: "耳前顶角加厚挂耳绳扣 (防下滑)", type: "bool", def: true },
+      ],
+    },
+    {
+      group: "🧵 细丝与牺牲墙工艺 (0.4喷嘴)",
+      items: [
+        { k: "strand_width", label: "单丝宽度 (0.60通用 / 0.40极细)", type: "range", min: 0.40, max: 0.80, step: 0.05, def: 0.60 },
+        { k: "z_pitch", label: "垂直丝层间距 (越小越密)", type: "range", min: 1.00, max: 2.40, step: 0.20, def: 1.40 },
+        { k: "xy_pitch_inner", label: "同层内弧丝距 (越小越密)", type: "range", min: 1.80, max: 3.80, step: 0.10, def: 2.40 },
+        { k: "stagger_layers", label: "奇偶层错位排布 (蓬松度×2)", type: "bool", def: true },
+        { k: "mustache_dense", label: "上唇八字胡加密", type: "bool", def: true },
+        { k: "sacrificial_wall_thickness", label: "牺牲墙厚度 (推荐0.65易剪)", type: "range", min: 0.55, max: 1.20, step: 0.05, def: 0.65 },
+        { k: "sacrificial_foot_brim", label: "内置牺牲墙防翘底脚", type: "bool", def: true },
+      ],
+    },
+  ],
+  grass_grid: [
+    {
+      group: "🌿 底座与双面排版",
+      items: [
+        { k: "use_gridfinity", label: "使用 Gridfinity 标准底座", type: "bool", def: true },
+        { k: "grid_x", label: "Gridfinity 横向格数", type: "range", min: 1, max: 3, step: 1, def: 1 },
+        { k: "grid_y", label: "Gridfinity 纵向格数", type: "range", min: 1, max: 2, step: 1, def: 1 },
+        { k: "dual_face_to_face", label: "双片面对面共用中间牺牲墙", type: "bool", def: true },
+        { k: "grass_length", label: "草叶高度 / 水平跨度 (mm)", type: "range", min: 12, max: 50, step: 2, def: 30 },
+      ],
+    },
+    {
+      group: "🧵 草叶截面与间距",
+      items: [
+        { k: "layer_height", label: "目标切片层高 (0.28草坪经典)", type: "select", options: [["0.28", "0.28 mm (推荐草坪)"], ["0.20", "0.20 mm (精细刷毛)"]], def: 0.28 },
+        { k: "blade_width", label: "草叶宽 (mm)", type: "range", min: 0.40, max: 0.80, step: 0.04, def: 0.52 },
+        { k: "blade_height", label: "草叶厚 (~2层高更挺括)", type: "range", min: 0.20, max: 0.84, step: 0.04, def: 0.56 },
+        { k: "pitch_xy", label: "水平排列步距 (mm)", type: "range", min: 1.20, max: 3.00, step: 0.08, def: 1.52 },
+        { k: "pitch_z", label: "垂直排列步距 (mm)", type: "range", min: 1.12, max: 3.08, step: 0.14, def: 1.68 },
+        { k: "stagger_layers", label: "交错排布", type: "bool", def: false },
+      ],
+    },
+  ],
+  suspended_scene: [
+    {
+      group: "🖼️ 场景类型与外框",
+      items: [
+        { k: "scene_type", label: "悬空场景类型", type: "select", options: [["rain_mushroom", "🌧️ 雨幕 + 蘑菇避雨遮挡"], ["water_suspended", "⛵ 水面分层穿透悬浮"], ["string_art", "🕸️ 多层几何弦艺"]], def: "rain_mushroom" },
+        { k: "frame_style", label: "外框样式", type: "select", options: [["rect", "矩形景框"], ["arch", "拱形天幕框"]], def: "rect" },
+        { k: "frame_width", label: "外框宽度 (mm)", type: "range", min: 70, max: 130, step: 2, def: 110 },
+        { k: "frame_height", label: "外框高度 (mm)", type: "range", min: 64, max: 120, step: 2, def: 90 },
+        { k: "frame_depth", label: "景深 / 打印Z高 (mm)", type: "range", min: 30, max: 76, step: 2, def: 56 },
+        { k: "water_fill_ratio", label: "水面高度占比 (水上悬浮用)", type: "range", min: 0.24, max: 0.70, step: 0.02, def: 0.48 },
+      ],
+    },
+    {
+      group: "🧵 悬空细丝工艺 (默认 0.40 Arachne)",
+      items: [
+        { k: "strand_width", label: "单丝宽度 (0.40极细通透)", type: "range", min: 0.38, max: 0.65, step: 0.02, def: 0.40 },
+        { k: "xy_pitch", label: "同层细丝间距 (mm)", type: "range", min: 1.60, max: 5.50, step: 0.20, def: 3.20 },
+        { k: "z_pitch", label: "景深方向丝层距 (mm)", type: "range", min: 1.80, max: 6.00, step: 0.20, def: 3.60 },
+        { k: "anchor_embed", label: "框墙深埋锚固深度 (mm)", type: "range", min: 1.2, max: 3.0, step: 0.2, def: 2.2 },
+      ],
+    },
+  ],
+};
+
+let paramValues = {};
+function initDefaults(mode) {
+  paramValues[mode] = {};
+  for (const g of SCHEMAS[mode]) {
+    for (const it of g.items) paramValues[mode][it.k] = it.def;
+  }
+}
+Object.keys(SCHEMAS).forEach(initDefaults);
+
+function renderControls() {
+  const box = document.getElementById("controlsContainer");
+  box.innerHTML = "";
+  for (const g of SCHEMAS[currentMode]) {
+    const sec = document.createElement("div");
+    sec.className = "section";
+    sec.innerHTML = `<h3>${g.group}</h3>`;
+    for (const it of g.items) {
+      const val = paramValues[currentMode][it.k];
+      if (it.type === "range") {
+        const div = document.createElement("div");
+        div.className = "field";
+        div.innerHTML = `
+          <div class="field-row"><span>${it.label}</span><span class="val" id="v_${it.k}">${val}</span></div>
+          <input type="range" min="${it.min}" max="${it.max}" step="${it.step}" value="${val}"
+            oninput="paramValues['${currentMode}']['${it.k}']=parseFloat(this.value);document.getElementById('v_${it.k}').textContent=this.value;" />
+        `;
+        sec.appendChild(div);
+      } else if (it.type === "bool") {
+        const lbl = document.createElement("label");
+        lbl.className = "toggle";
+        lbl.innerHTML = `<span>${it.label}</span><input type="checkbox" ${val ? "checked" : ""}
+          onchange="paramValues['${currentMode}']['${it.k}']=this.checked;" />`;
+        sec.appendChild(lbl);
+      } else if (it.type === "select") {
+        const div = document.createElement("div");
+        div.className = "field";
+        const opts = it.options.map(([ov, ol]) => `<option value="${ov}" ${String(val) === String(ov) ? "selected" : ""}>${ol}</option>`).join("");
+        div.innerHTML = `
+          <div class="field-row"><span>${it.label}</span></div>
+          <select onchange="paramValues['${currentMode}']['${it.k}']=isNaN(this.value)?this.value:parseFloat(this.value);">${opts}</select>
+        `;
+        sec.appendChild(div);
+      }
+    }
+    box.appendChild(sec);
+  }
+
+  if (currentMode === "suspended_scene") {
+    const up = document.createElement("div");
+    up.className = "section";
+    up.innerHTML = `
+      <h3>📦 导入自定义主体 STL (可选)</h3>
+      <div class="dropzone" onclick="document.getElementById('stlFile').click()">
+        ${customStlName ? "✅ 已加载: " + customStlName + "（点击更换）" : "点击选择自定义 .STL（自动缩放悬浮/遮挡）"}
+      </div>
+      <input type="file" id="stlFile" accept=".stl" style="display:none" onchange="onStlUpload(this)" />
+      ${customStlName ? `<button class="btn-export-stl" onclick="customStlBase64=null;customStlName='';renderControls();generateNow();">清除自定义 STL</button>` : ""}
+    `;
+    box.appendChild(up);
+  }
+}
+
+function onStlUpload(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const bytes = new Uint8Array(reader.result);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    customStlBase64 = btoa(bin);
+    customStlName = file.name;
+    renderControls();
+    generateNow();
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function switchMode(mode) {
+  currentMode = mode;
+  document.querySelectorAll(".mode-tab").forEach(b => b.classList.remove("active"));
+  document.getElementById("tab-" + mode).classList.add("active");
+  renderControls();
+  generateNow();
+}
+
+function applyPreset(name, btn) {
+  document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  customStlBase64 = null; customStlName = "";
+  if (name === "santa_classic") {
+    currentMode = "santa_beard";
+    Object.assign(paramValues.santa_beard, { jaw_width: 136, jaw_depth: 82, wrap_angle_deg: 88, total_height: 86, sideburn_bottom_z: 34, beard_length_center: 42, beard_length_cheek: 18, strand_width: 0.60, z_pitch: 1.40, xy_pitch_inner: 2.40, stagger_layers: true, mustache_dense: true, mouth_enabled: true, pre_sweep_mustache: true, strap_holes: true });
+  } else if (name === "santa_deluxe") {
+    currentMode = "santa_beard";
+    Object.assign(paramValues.santa_beard, { jaw_width: 140, jaw_depth: 84, wrap_angle_deg: 88, total_height: 92, sideburn_bottom_z: 36, beard_length_center: 48, beard_length_cheek: 22, strand_width: 0.60, z_pitch: 1.20, xy_pitch_inner: 2.20, stagger_layers: true, mustache_dense: true, mouth_enabled: true, pre_sweep_mustache: true, strap_holes: true });
+  } else if (name === "santa_kids") {
+    currentMode = "santa_beard";
+    Object.assign(paramValues.santa_beard, { jaw_width: 114, jaw_depth: 70, wrap_angle_deg: 86, total_height: 74, sideburn_bottom_z: 28, beard_length_center: 34, beard_length_cheek: 15, strand_width: 0.60, z_pitch: 1.40, xy_pitch_inner: 2.40, stagger_layers: true, mustache_dense: true, mouth_enabled: true, pre_sweep_mustache: true, strap_holes: true });
+  } else if (name === "grass_dual") {
+    currentMode = "grass_grid";
+    Object.assign(paramValues.grass_grid, { use_gridfinity: true, grid_x: 1, grid_y: 1, dual_face_to_face: true, grass_length: 30, layer_height: 0.28, blade_width: 0.52, blade_height: 0.56, pitch_xy: 1.52, pitch_z: 1.68 });
+  } else if (name === "rain_mushroom") {
+    currentMode = "suspended_scene";
+    Object.assign(paramValues.suspended_scene, { scene_type: "rain_mushroom", frame_style: "rect", frame_width: 110, frame_height: 90, frame_depth: 56, strand_width: 0.40, xy_pitch: 3.4, z_pitch: 3.8 });
+  } else if (name === "water_boat") {
+    currentMode = "suspended_scene";
+    Object.assign(paramValues.suspended_scene, { scene_type: "water_suspended", frame_style: "arch", frame_width: 96, frame_height: 112, frame_depth: 56, water_fill_ratio: 0.44, strand_width: 0.40, xy_pitch: 2.2, z_pitch: 2.8 });
+  } else if (name === "string_art") {
+    currentMode = "suspended_scene";
+    Object.assign(paramValues.suspended_scene, { scene_type: "string_art", frame_style: "rect", frame_width: 96, frame_height: 96, frame_depth: 42, strand_width: 0.42, xy_pitch: 3.0, z_pitch: 2.0 });
+  }
+  document.querySelectorAll(".mode-tab").forEach(b => b.classList.remove("active"));
+  document.getElementById("tab-" + currentMode).classList.add("active");
+  renderControls();
+  generateNow();
+}
+
+// ==================== ZERO-CDN NATIVE WEBGL2 3D VIEWER ====================
+const glCanvas = document.getElementById("glCanvas");
+const gl = glCanvas.getContext("webgl2", { antialias: true });
+let meshBuffers = []; // [{ name, vbo, count, color }]
+let gridVbo = null, gridCount = 0;
+
+let camYaw = -0.65, camPitch = 0.45, camDist = 220;
+let camTarget = [0, 0, 40];
+let dragging = false, dragBtn = 0, lastX = 0, lastY = 0;
+
+const VS_SRC = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+uniform mat4 uMVP;
+out vec3 vNorm;
+out vec3 vPos;
+void main() {
+  vNorm = aNorm;
+  vPos = aPos;
+  gl_Position = uMVP * vec4(aPos, 1.0);
+}`;
+
+const FS_SRC = `#version 300 es
+precision highp float;
+in vec3 vNorm;
+in vec3 vPos;
+uniform vec3 uColor;
+uniform float uAlpha;
+out vec4 fragColor;
+void main() {
+  vec3 n = normalize(vNorm);
+  vec3 l1 = normalize(vec3(0.55, 0.75, 0.90));
+  vec3 l2 = normalize(vec3(-0.60, -0.40, 0.50));
+  float diff = max(dot(n, l1), 0.0) * 0.72 + max(dot(n, l2), 0.0) * 0.28 + 0.22;
+  vec3 col = uColor * min(diff, 1.18);
+  fragColor = vec4(col, uAlpha);
+}`;
+
+const GRID_VS = `#version 300 es
+layout(location=0) in vec3 aPos;
+uniform mat4 uMVP;
+void main() { gl_Position = uMVP * vec4(aPos, 1.0); }`;
+const GRID_FS = `#version 300 es
+precision mediump float;
+uniform vec4 uColor;
+out vec4 fragColor;
+void main() { fragColor = uColor; }`;
+
+function compileProg(vs, fs) {
+  const s1 = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(s1, vs); gl.compileShader(s1);
+  const s2 = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(s2, fs); gl.compileShader(s2);
+  const p = gl.createProgram(); gl.attachShader(p, s1); gl.attachShader(p, s2); gl.linkProgram(p);
+  return p;
+}
+const progMesh = compileProg(VS_SRC, FS_SRC);
+const progGrid = compileProg(GRID_VS, GRID_FS);
+
+function initGrid() {
+  const lines = [];
+  const half = 110, step = 10;
+  for (let i = -half; i <= half; i += step) {
+    lines.push(i, -half, 0, i, half, 0);
+    lines.push(-half, i, 0, half, i, 0);
+  }
+  gridVbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STATIC_DRAW);
+  gridCount = lines.length / 3;
+}
+initGrid();
+
+function mat4Persp(fovRad, aspect, near, far) {
+  const f = 1 / Math.tan(fovRad / 2), nf = 1 / (near - far);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+}
+function mat4LookAt(eye, tgt, up) {
+  const z = norm3(sub3(eye, tgt));
+  const x = norm3(cross3(up, z));
+  const y = cross3(z, x);
+  return new Float32Array([
+    x[0], y[0], z[0], 0,
+    x[1], y[1], z[1], 0,
+    x[2], y[2], z[2], 0,
+    -dot3(x, eye), -dot3(y, eye), -dot3(z, eye), 1,
+  ]);
+}
+function mat4Mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++)
+    for (let r = 0; r < 4; r++)
+      o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+  return o;
+}
+const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm3 = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+let viewStage = "print"; // "print" | "cut" | "styled" | "jig"
+let showMannequinHead = false;
+let hasStyledPreview = false;
+let hasHeadPreview = false;
+let jigLoadedForToken = null;
+
+function toggleGuideModal(show) {
+  document.getElementById("guideModal").classList.toggle("show", !!show);
+}
+
+async function ensureJigLoaded() {
+  if (!currentToken || jigLoadedForToken === currentToken) return;
+  const jigParts = ["parting_plug", "beard_comb", "curl_rod"];
+  // Remove old jig buffers if any
+  meshBuffers = meshBuffers.filter(m => {
+    if (jigParts.includes(m.name)) { gl.deleteBuffer(m.vbo); return false; }
+    return true;
+  });
+  await Promise.all(jigParts.map(async (partName) => {
+    const buf = await apiFetchMesh(currentToken, partName);
+    if (!buf) return;
+    const triCount = new Uint32Array(buf, 0, 1)[0];
+    const floats = new Float32Array(buf, 4);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STATIC_DRAW);
+    meshBuffers.push({ name: partName, vbo, count: triCount * 3, color: PART_COLORS[partName] });
+  }));
+  jigLoadedForToken = currentToken;
+}
+
+async function setViewStage(stage) {
+  viewStage = stage;
+  ["print", "cut", "styled", "jig"].forEach(s => {
+    const el = document.getElementById("stg-" + s);
+    if (!el) return;
+    el.classList.toggle("active", s === stage);
+    el.classList.toggle("hot", s === "styled" && stage === "styled");
+  });
+  if (stage === "jig") {
+    await ensureJigLoaded();
+    camTarget = [0, 0, 6];
+    camDist = 235;
+    camYaw = -0.35;
+    camPitch = 0.72;
+  } else if (stage === "styled" && hasHeadPreview && !showMannequinHead) {
+    showMannequinHead = true;
+    syncHeadButton();
+    frameCameraForHead(true);
+  } else if (stage !== "jig" && !showMannequinHead) {
+    frameCameraForHead(false);
+  }
+  document.getElementById("heatPanel").classList.toggle("show", stage === "styled" && hasStyledPreview);
+  document.getElementById("jigPanel").classList.toggle("show", stage === "jig");
+  renderLegend();
+  renderGL();
+}
+
+function syncHeadButton() {
+  const btn = document.getElementById("toggleHeadBtn");
+  btn.classList.toggle("active", showMannequinHead);
+  btn.textContent = showMannequinHead ? "🧑 参考头模+耳绳：开" : "🧑 参考头模+耳绳：关";
+}
+
+function toggleMannequinHead() {
+  showMannequinHead = !showMannequinHead;
+  syncHeadButton();
+  if (viewStage === "jig" && showMannequinHead) setViewStage("styled");
+  else {
+    frameCameraForHead(showMannequinHead);
+    renderLegend();
+    renderGL();
+  }
+}
+
+function frameCameraForHead(withHead) {
+  if (!currentStats) return;
+  const sz = currentStats.bbox_mm;
+  if (withHead && hasHeadPreview) {
+    camTarget = [0, -24, 86];
+    camDist = 420;
+    camYaw = 2.45;
+    camPitch = 0.12;
+  } else {
+    camTarget = [0, 0, sz[2] * 0.48];
+    camDist = Math.max(150, Math.hypot(sz[0], sz[1], sz[2]) * 1.45);
+    camYaw = -0.65;
+    camPitch = 0.42;
+  }
+}
+
+function renderLegend() {
+  const legend = document.getElementById("legendBar");
+  legend.innerHTML = "";
+  for (const m of meshBuffers) {
+    if (!m.count || !isPartVisible(m.name)) continue;
+    const col = getPartRenderColor(m.name);
+    const css = `rgb(${Math.round(col[0]*255)},${Math.round(col[1]*255)},${Math.round(col[2]*255)})`;
+    legend.innerHTML += `<span><i class="dot" style="background:${css}"></i>${PART_LABELS[m.name] || m.name}</span>`;
+  }
+}
+
+function isPartVisible(name) {
+  const isJigPart = (name === "parting_plug" || name === "beard_comb" || name === "curl_rod");
+  if (viewStage === "jig") return isJigPart;
+  if (isJigPart) return false;
+  if (name === "mannequin_head" || name === "ear_straps") return showMannequinHead;
+  if (name === "sacrificial_wall") return viewStage === "print";
+  if (name === "strands") return viewStage !== "styled" || !hasStyledPreview;
+  if (name === "styled_strands") return viewStage === "styled" && hasStyledPreview;
+  return true;
+}
+
+function getPartRenderColor(name) {
+  if (viewStage === "styled" && name === "inner_mask") return [0.96, 0.97, 0.99];
+  return PART_COLORS[name] || [0.7, 0.8, 0.9];
+}
+
+let restyleTimer = null;
+let restyleAbort = null;
+function onHeatTune() {
+  const d = parseFloat(document.getElementById("droopSlider").value);
+  const c = parseFloat(document.getElementById("curlSlider").value);
+  document.getElementById("droopVal").textContent = d.toFixed(2);
+  document.getElementById("curlVal").textContent = c.toFixed(2);
+  clearTimeout(restyleTimer);
+  restyleTimer = setTimeout(async () => {
+    if (!currentToken || !hasStyledPreview) return;
+    if (restyleAbort) restyleAbort.abort();
+    restyleAbort = new AbortController();
+    try {
+      const buf = await apiRestyle(currentToken, d, c, restyleAbort.signal);
+      if (!buf || restyleAbort.signal.aborted) return;
+      const triCount = new Uint32Array(buf, 0, 1)[0];
+      const floats = new Float32Array(buf, 4);
+      const old = meshBuffers.find(m => m.name === "styled_strands");
+      if (old) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, old.vbo);
+        gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STATIC_DRAW);
+        old.count = triCount * 3;
+      }
+      renderGL();
+    } catch (e) {
+      if (e.name !== "AbortError") console.error(e);
+    }
+  }, 60);
+}
+
+function renderGL() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = glCanvas.clientWidth, h = glCanvas.clientHeight;
+  if (glCanvas.width !== Math.floor(w * dpr) || glCanvas.height !== Math.floor(h * dpr)) {
+    glCanvas.width = Math.floor(w * dpr); glCanvas.height = Math.floor(h * dpr);
+  }
+  gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+  gl.clearColor(0.055, 0.085, 0.145, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+  const eye = [
+    camTarget[0] + camDist * Math.cos(camPitch) * Math.sin(camYaw),
+    camTarget[1] - camDist * Math.cos(camPitch) * Math.cos(camYaw),
+    camTarget[2] + camDist * Math.sin(camPitch),
+  ];
+  const proj = mat4Persp(Math.PI / 4, glCanvas.width / Math.max(1, glCanvas.height), 0.5, 2000);
+  const view = mat4LookAt(eye, camTarget, [0, 0, 1]);
+  const mvp = mat4Mul(proj, view);
+
+  // Draw build plate grid
+  gl.useProgram(progGrid);
+  gl.uniformMatrix4fv(gl.getUniformLocation(progGrid, "uMVP"), false, mvp);
+  gl.uniform4f(gl.getUniformLocation(progGrid, "uColor"), 0.22, 0.30, 0.44, 0.55);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.disableVertexAttribArray(1);
+  gl.drawArrays(gl.LINES, 0, gridCount);
+
+  // Draw solid parts first, sacrificial wall slightly translucent last
+  gl.useProgram(progMesh);
+  gl.uniformMatrix4fv(gl.getUniformLocation(progMesh, "uMVP"), false, mvp);
+  const uCol = gl.getUniformLocation(progMesh, "uColor");
+  const uAlpha = gl.getUniformLocation(progMesh, "uAlpha");
+
+  const sorted = [...meshBuffers].sort((a, b) => (a.name === "sacrificial_wall" ? 1 : 0) - (b.name === "sacrificial_wall" ? 1 : 0));
+  for (const m of sorted) {
+    if (!m.count || !isPartVisible(m.name)) continue;
+    const alpha = m.name === "sacrificial_wall" ? 0.60 : 1.0;
+    gl.uniform3fv(uCol, getPartRenderColor(m.name));
+    gl.uniform1f(uAlpha, alpha);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    gl.drawArrays(gl.TRIANGLES, 0, m.count);
+  }
+}
+
+glCanvas.addEventListener("mousedown", (e) => { dragging = true; dragBtn = e.button; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener("mouseup", () => dragging = false);
+window.addEventListener("mousemove", (e) => {
+  if (!dragging) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  if (dragBtn === 0) {
+    camYaw -= dx * 0.008;
+    camPitch = Math.max(-1.45, Math.min(1.45, camPitch + dy * 0.008));
+  } else {
+    camTarget[2] += dy * 0.25;
+    camTarget[0] -= dx * 0.25 * Math.cos(camYaw);
+  }
+  renderGL();
+});
+glCanvas.addEventListener("contextmenu", e => e.preventDefault());
+glCanvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  camDist = Math.max(40, Math.min(650, camDist * (1 + e.deltaY * 0.001)));
+  renderGL();
+}, { passive: false });
+
+// Touch support for sharing on phones / tablets (1-finger orbit, 2-finger pinch zoom)
+let touchMode = null, touchLastDist = 0;
+glCanvas.addEventListener("touchstart", (e) => {
+  if (e.touches.length === 1) {
+    touchMode = "orbit";
+    lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+  } else if (e.touches.length === 2) {
+    touchMode = "pinch";
+    touchLastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  }
+}, { passive: true });
+glCanvas.addEventListener("touchmove", (e) => {
+  e.preventDefault();
+  if (touchMode === "orbit" && e.touches.length === 1) {
+    const dx = e.touches[0].clientX - lastX, dy = e.touches[0].clientY - lastY;
+    lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+    camYaw -= dx * 0.009;
+    camPitch = Math.max(-1.45, Math.min(1.45, camPitch + dy * 0.009));
+    renderGL();
+  } else if (touchMode === "pinch" && e.touches.length === 2) {
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    if (touchLastDist > 0) {
+      camDist = Math.max(40, Math.min(650, camDist * (touchLastDist / Math.max(10, d))));
+      renderGL();
+    }
+    touchLastDist = d;
+  }
+}, { passive: false });
+glCanvas.addEventListener("touchend", () => { touchMode = null; });
+window.addEventListener("resize", renderGL);
+
+// ==================== DUAL-MODE ENGINE (PYTHON SERVER + IN-BROWSER PYODIDE WASM) ====================
+let runtimeMode = null; // "server" | "wasm"
+let pyWorker = null;
+let pyReqId = 0;
+const pyPending = new Map();
+
+function setLoadingText(msg) {
+  const el = document.getElementById("loadingOverlay");
+  if (el) el.textContent = msg;
+}
+
+function callPyWorker(action, args) {
+  return new Promise((resolve, reject) => {
+    if (!pyWorker) {
+      pyWorker = new Worker("./py_worker.js");
+      pyWorker.onmessage = (ev) => {
+        const d = ev.data;
+        if (d.type === "progress") {
+          setLoadingText(d.message);
+          return;
+        }
+        const entry = pyPending.get(d.id);
+        if (!entry) return;
+        pyPending.delete(d.id);
+        if (d.ok) entry.resolve(d.result);
+        else entry.reject(new Error(d.error || "WASM engine error"));
+      };
+      pyWorker.onerror = (err) => {
+        for (const [, entry] of pyPending) entry.reject(new Error(err.message || "Worker error"));
+        pyPending.clear();
+      };
+    }
+    const id = ++pyReqId;
+    pyPending.set(id, { resolve, reject });
+    pyWorker.postMessage({ id, action, args });
+  });
+}
+
+let detectPromise = null;
+async function ensureRuntimeMode() {
+  if (runtimeMode) return runtimeMode;
+  if (detectPromise) return detectPromise;
+  detectPromise = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1200);
+      const r = await fetch("/api/health", { signal: ctrl.signal, cache: "no-store" });
+      clearTimeout(t);
+      if (r.ok) {
+        const ct = r.headers.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          const j = await r.json();
+          if (j && j.ok) {
+            runtimeMode = "server";
+            return runtimeMode;
+          }
+        }
+      }
+    } catch (_) {}
+    runtimeMode = "wasm";
+    setLoadingText("正在启动纯浏览器 3D 几何引擎（首次加载约 5-10 秒，后续秒开）...");
+    await callPyWorker("init", {});
+    return runtimeMode;
+  })();
+  return detectPromise;
+}
+
+async function apiGenerate(payload, signal) {
+  const mode = await ensureRuntimeMode();
+  if (mode === "server") {
+    const resp = await fetch("/api/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify(payload),
+    });
+    return await resp.json();
+  }
+  setLoadingText("正在生成高精度水密 3D 网格…");
+  return await callPyWorker("generate", payload);
+}
+
+async function apiFetchMesh(token, partName, signal) {
+  const mode = await ensureRuntimeMode();
+  if (mode === "server") {
+    const r = await fetch(`/api/mesh?token=${token}&part=${partName}`, signal ? { signal } : undefined);
+    if (!r.ok) return null;
+    return await r.arrayBuffer();
+  }
+  return await callPyWorker("mesh", { token, part: partName });
+}
+
+async function apiRestyle(token, droop, curl, signal) {
+  const mode = await ensureRuntimeMode();
+  if (mode === "server") {
+    const r = await fetch(`/api/restyle?token=${token}&droop=${droop}&curl=${curl}`, { signal });
+    if (!r.ok) return null;
+    return await r.arrayBuffer();
+  }
+  return await callPyWorker("restyle", { token, droop, curl });
+}
+
+async function apiSlice(token, z, signal) {
+  const mode = await ensureRuntimeMode();
+  if (mode === "server") {
+    const r = await fetch(`/api/slice?token=${token}&z=${z.toFixed(4)}`, { signal });
+    return await r.json();
+  }
+  return await callPyWorker("slice", { token, z });
+}
+
+function triggerBlobDownload(buf, filename, mime) {
+  const blob = new Blob([buf], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 1000);
+}
+
+// ==================== API INTEGRATION ====================
+let genAbort = null;
+let sliceAbort = null;
+
+async function generateNow() {
+  if (genAbort) genAbort.abort();
+  genAbort = new AbortController();
+  const signal = genAbort.signal;
+  document.getElementById("loadingOverlay").classList.add("show");
+  if (runtimeMode) setLoadingText("正在生成高精度水密 3D 网格…");
+  try {
+    const data = await apiGenerate({
+      mode: currentMode,
+      params: paramValues[currentMode],
+      custom_stl_b64: currentMode === "suspended_scene" ? customStlBase64 : null,
+    }, signal);
+    if (signal.aborted) return;
+    if (!data.ok) { alert("生成失败: " + data.error); return; }
+
+    currentToken = data.token;
+    currentStats = data.stats;
+    currentBounds = data.bounds;
+    const previewParts = data.preview_parts || [];
+    hasStyledPreview = previewParts.includes("styled_strands");
+    hasHeadPreview = previewParts.includes("mannequin_head");
+    const allPartNames = [...data.parts, ...previewParts];
+
+    // Fetch binary meshes for each printable + preview part
+    const fetched = [];
+    if (runtimeMode === "server") {
+      const arr = await Promise.all(allPartNames.map(async (partName) => {
+        const buf = await apiFetchMesh(currentToken, partName, signal);
+        return { partName, buf };
+      }));
+      fetched.push(...arr);
+    } else {
+      for (const partName of allPartNames) {
+        if (signal.aborted) return;
+        const buf = await apiFetchMesh(currentToken, partName, signal);
+        fetched.push({ partName, buf });
+      }
+    }
+    if (signal.aborted) return;
+
+    meshBuffers.forEach(m => gl.deleteBuffer(m.vbo));
+    meshBuffers = [];
+
+    for (const { partName, buf } of fetched) {
+      const triCount = new Uint32Array(buf, 0, 1)[0];
+      const floats = new Float32Array(buf, 4);
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STATIC_DRAW);
+      const col = PART_COLORS[partName] || [0.7, 0.8, 0.9];
+      meshBuffers.push({ name: partName, vbo, count: triCount * 3, color: col });
+    }
+
+    // Update HUD visibility for stage switcher & mannequin head
+    const hasSac = data.parts.includes("sacrificial_wall");
+    const isSanta = currentMode === "santa_beard";
+    jigLoadedForToken = null;
+    document.getElementById("stageGroup").style.display = (hasSac || hasStyledPreview) ? "inline-flex" : "none";
+    document.getElementById("stg-styled").style.display = hasStyledPreview ? "inline-block" : "none";
+    document.getElementById("stg-jig").style.display = isSanta ? "inline-block" : "none";
+    document.getElementById("toggleHeadBtn").style.display = hasHeadPreview ? "inline-block" : "none";
+    document.getElementById("openGuideBtn").style.display = isSanta ? "inline-block" : "none";
+    document.getElementById("exportJigBtn").style.display = isSanta ? "block" : "none";
+    document.getElementById("guideQuickBtn").style.display = isSanta ? "block" : "none";
+    if (!hasStyledPreview && (viewStage === "styled" || viewStage === "jig")) viewStage = "print";
+    if (!hasHeadPreview) showMannequinHead = false;
+    syncHeadButton();
+    document.getElementById("heatPanel").classList.toggle("show", viewStage === "styled" && hasStyledPreview);
+    document.getElementById("jigPanel").classList.toggle("show", viewStage === "jig");
+    if (viewStage === "jig") await ensureJigLoaded();
+
+    // Center camera nicely
+    const sz = data.stats.bbox_mm;
+    frameCameraForHead(showMannequinHead && hasHeadPreview);
+    renderLegend();
+    renderGL();
+
+    // Update stats & audit panel
+    document.getElementById("titlePill").textContent = data.stats.title;
+    document.getElementById("statGrid").innerHTML = `
+      <div class="stat-box"><div class="k">外形尺寸 (mm)</div><div class="v">${sz[0]}×${sz[1]}×${sz[2]}</div></div>
+      <div class="stat-box"><div class="k">细丝总数 / 层数</div><div class="v">${data.stats.strand_count.toLocaleString()} / ${data.stats.strand_layers}层</div></div>
+      <div class="stat-box"><div class="k">单丝截面 (宽×高)</div><div class="v">${data.stats.strand_section_mm[0]}×${data.stats.strand_section_mm[1]} mm</div></div>
+      <div class="stat-box"><div class="k">桥接跨度范围</div><div class="v">${data.stats.span_range_mm[0]}~${data.stats.span_range_mm[1]} mm</div></div>
+    `;
+
+    const audit = document.getElementById("auditMessages");
+    if (data.stats.warnings && data.stats.warnings.length) {
+      audit.innerHTML = data.stats.warnings.map(w => `<div class="warn-box">⚠️ ${w}</div>`).join("");
+    } else {
+      audit.innerHTML = `<div class="ok-box">✅ 全项通过：零支撑自承重 · Z 轴层高严格对齐 · 两端深度锚固 · 跨度位于黄金桥接区</div>`;
+    }
+
+    const sp = data.stats.slicer_profile;
+    document.getElementById("slicerSpecList").innerHTML = `
+      <div class="slicer-kv"><span>切片层高</span><strong>${sp.layer_height} mm</strong></div>
+      <div class="slicer-kv"><span>墙生成器</span><strong>${sp.wall_generator.toUpperCase()}</strong></div>
+      <div class="slicer-kv"><span>桥接速度</span><strong>${sp.bridge_speed} mm/s</strong></div>
+      <div class="slicer-kv"><span>部件散热风扇</span><strong>${sp.fan_max_speed}%</strong></div>
+      <div class="slicer-kv"><span>支撑开关</span><strong>关闭 (免支撑)</strong></div>
+      <div class="slicer-kv"><span>推荐耗材</span><strong>${sp.filament_type} (${sp.filament_color})</strong></div>
+    `;
+
+    // Configure Z-slice slider cleanly aligned to layer_height steps
+    const slider = document.getElementById("sliceZSlider");
+    slider.min = "0";
+    slider.max = Math.max(1, sz[2] - 0.1).toFixed(2);
+    slider.step = sp.layer_height;
+    const midZ = Math.min(sz[2] * 0.35, sz[2] - 1);
+    const snappedZ = Math.round((midZ - 1.4) / data.stats.z_pitch_mm) * data.stats.z_pitch_mm + 1.4;
+    const clampedZ = Math.max(sp.layer_height, Math.min(sz[2] - 0.2, snappedZ));
+    slider.value = clampedZ.toFixed(2);
+    document.getElementById("sliceZVal").textContent = parseFloat(slider.value).toFixed(2) + " mm";
+    fetchSlice(parseFloat(slider.value) + sp.layer_height * 0.5);
+  } catch (err) {
+    if (err.name !== "AbortError") console.error(err);
+  } finally {
+    if (!signal.aborted) document.getElementById("loadingOverlay").classList.remove("show");
+  }
+}
+
+let sliceTimer = null;
+function onSliceSlide(val) {
+  const zv = parseFloat(val);
+  document.getElementById("sliceZVal").textContent = zv.toFixed(2) + " mm";
+  const halfLh = currentStats ? currentStats.slicer_profile.layer_height * 0.5 : 0.1;
+  clearTimeout(sliceTimer);
+  sliceTimer = setTimeout(() => fetchSlice(zv + halfLh), 45);
+}
+
+async function fetchSlice(z) {
+  if (!currentToken) return;
+  if (sliceAbort) sliceAbort.abort();
+  sliceAbort = new AbortController();
+  try {
+    const data = await apiSlice(currentToken, z, sliceAbort.signal);
+    if (sliceAbort.signal.aborted) return;
+    const c = document.getElementById("sliceCanvas");
+    const dpr = window.devicePixelRatio || 1;
+    const cw = Math.max(200, Math.round(c.clientWidth));
+    const ch = Math.max(160, Math.round(c.clientHeight));
+    if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(ch * dpr)) {
+      c.width = Math.round(cw * dpr);
+      c.height = Math.round(ch * dpr);
+    }
+    const ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+
+    const segs = data.segments || [];
+    const minX = data.min[0], maxX = data.max[0], minY = data.min[1], maxY = data.max[1];
+    const padX = 14, padTop = 26, padBot = 12;
+    const scale = Math.min(
+      (cw - 2 * padX) / Math.max(1, maxX - minX),
+      (ch - padTop - padBot) / Math.max(1, maxY - minY)
+    );
+    const ox = cw * 0.5 - (minX + maxX) * 0.5 * scale;
+    const oy = padTop + (ch - padTop - padBot) * 0.5 + (minY + maxY) * 0.5 * scale;
+
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    for (const s of segs) {
+      ctx.moveTo(ox + s[0] * scale, oy - s[1] * scale);
+      ctx.lineTo(ox + s[2] * scale, oy - s[3] * scale);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(15,23,42,0.85)";
+    ctx.fillRect(4, 4, cw - 8, 18);
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "11px ui-monospace, monospace";
+    ctx.fillText(`Z=${z.toFixed(2)}mm · ${segs.length} segs (1:1)`, 8, 16);
+  } catch (err) {
+    if (err.name !== "AbortError") console.error(err);
+  }
+}
+
+async function exportFile(fmt) {
+  if (!currentToken) return;
+  const name = currentMode === "santa_beard" ? "santa_claus_beard" : (currentMode === "grass_grid" ? "grass_gridfinity" : "suspended_scene");
+  if (runtimeMode === "wasm") {
+    setLoadingText(`正在打包导出 .${fmt.toUpperCase()} 文件…`);
+    document.getElementById("loadingOverlay").classList.add("show");
+    try {
+      const buf = await callPyWorker("export", { token: currentToken, fmt, name });
+      const mime = fmt === "3mf" ? "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" : "application/octet-stream";
+      triggerBlobDownload(buf, `${name}.${fmt}`, mime);
+    } catch (e) {
+      alert("导出失败: " + e.message);
+    } finally {
+      document.getElementById("loadingOverlay").classList.remove("show");
+    }
+    return;
+  }
+  window.location.href = `/api/export/${fmt}?token=${currentToken}&name=${name}`;
+}
+
+async function exportJig() {
+  if (!currentToken) return;
+  if (runtimeMode === "wasm") {
+    setLoadingText("正在打包导出定型治具 .3MF…");
+    document.getElementById("loadingOverlay").classList.add("show");
+    try {
+      const buf = await callPyWorker("export_jig", { token: currentToken, fmt: "3mf" });
+      triggerBlobDownload(buf, "santa_beard_styling_jig.3mf", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
+    } catch (e) {
+      alert("导出治具失败: " + e.message);
+    } finally {
+      document.getElementById("loadingOverlay").classList.remove("show");
+    }
+    return;
+  }
+  window.location.href = `/api/export/jig?token=${currentToken}`;
+}
+
+// Boot on Santa Claus Classic Beard!
+renderControls();
+generateNow();
+</script>
+</body>
+</html>

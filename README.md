@@ -10,6 +10,9 @@ pinned: false
 
 # Bridge-Strand Studio — FDM 桥接细丝 / 悬空丝 3D 模型生成器
 
+🚀 **在线直接使用（免安装、永久免费、纯浏览器 3D 引擎）：**
+👉 **https://ricoxyzo-blip.github.io/bridge-strand-studio/**
+
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/ricoxyzo-blip/bridge-strand-studio)
 
 基于 FDM 水平无支撑桥接（Horizontal Bridging）工艺的在线 / 本地 3D 参数化模型生成器，支持实时 WebGL2 3D 预览（桌面鼠标 + 手机触屏）、Z 轴逐层切片透视、人体参考头模与 70°C 热水定型效果模拟，以及一键导出水密 `.STL` 与预配置 Bambu Studio / OrcaSlicer / ElegooSlicer 参数的 `.3MF` 工程文件。

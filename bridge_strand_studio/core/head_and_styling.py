@@ -11,7 +11,7 @@ import math
 import numpy as np
 from typing import Tuple, List
 
-from .mesh_utils import merge_meshes
+from .mesh_utils import merge_meshes, make_cylinder, make_uv_sphere
 
 
 def _u_dist(u: np.ndarray, target: float) -> np.ndarray:
@@ -151,23 +151,22 @@ def generate_mannequin_head(
     parts = [(head_verts, np.array(tris, dtype=np.int32))]
 
     # 5. Smooth Neck Bust
-    import trimesh
     neck_y = cy_head - 8.0 * s + dy_align
     neck_h = 74.0 * s
-    neck = trimesh.creation.cylinder(radius=43.0 * s, height=neck_h, sections=56)
-    neck.apply_translation([0.0, neck_y, 26.0 * s - neck_h * 0.5])
-    parts.append((neck.vertices.copy(), neck.faces.astype(np.int32)))
+    nv, nt = make_cylinder(radius=43.0 * s, height=neck_h, sections=56)
+    nv = nv + np.array([0.0, neck_y, 26.0 * s - neck_h * 0.5])
+    parts.append((nv, nt))
 
     # 6. Smooth Ears positioned right behind y=0 (rear sideburn edge!)
     ear_z = z_eye - 16.0 * s
     ear_y = -11.0 * s
+    base_ear_v, base_ear_t = make_uv_sphere(radius=1.0, lat_segs=18, lon_segs=28)
     for sign in (-1.0, 1.0):
-        ear = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
-        ev = ear.vertices.copy()
+        ev = base_ear_v.copy()
         ev[:, 0] = ev[:, 0] * (8.5 * s) + sign * (rx + 1.5 * s)
         ev[:, 1] = ev[:, 1] * (14.0 * s) + ear_y
         ev[:, 2] = ev[:, 2] * (24.0 * s) + ear_z
-        parts.append((ev, ear.faces.astype(np.int32)))
+        parts.append((ev, base_ear_t.copy()))
 
     all_v, all_t = merge_meshes(parts)
     if shift is not None:

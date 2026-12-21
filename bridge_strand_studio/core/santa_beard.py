@@ -268,6 +268,163 @@ def _build_mask_polygon_sz(p: SantaBeardParams, curve: EllipticalJawCurve) -> Tu
     return poly, (eyelet_s, eyelet_z)
 
 
+def _ring_area(pts: List[Tuple[float, float]]) -> float:
+    a = 0.0
+    n = len(pts)
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        a += x0 * y1 - x1 * y0
+    return 0.5 * a
+
+
+def _pt_in_tri(px: float, py: float, ax: float, ay: float, bx: float, by: float, cx: float, cy: float) -> bool:
+    c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+    c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
+    c3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
+    return (c1 >= -1e-11) and (c2 >= -1e-11) and (c3 >= -1e-11)
+
+
+def _clean_ring(coords: List[Tuple[float, float]], want_ccw: bool) -> List[Tuple[float, float]]:
+    pts = [(float(p[0]), float(p[1])) for p in coords[:-1]]
+    out: List[Tuple[float, float]] = []
+    for p in pts:
+        if not out or abs(p[0] - out[-1][0]) > 1e-9 or abs(p[1] - out[-1][1]) > 1e-9:
+            out.append(p)
+    while len(out) > 1 and abs(out[0][0] - out[-1][0]) <= 1e-9 and abs(out[0][1] - out[-1][1]) <= 1e-9:
+        out.pop()
+    if len(out) < 3:
+        return []
+    area = _ring_area(out)
+    if (want_ccw and area < 0) or (not want_ccw and area > 0):
+        out.reverse()
+    return out
+
+
+def _seg_intersect_proper(a, b, c, d) -> bool:
+    def cross(o, p, q):
+        return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    d1, d2 = cross(a, b, c), cross(a, b, d)
+    d3, d4 = cross(c, d, a), cross(c, d, b)
+    return ((d1 > 1e-11 and d2 < -1e-11) or (d1 < -1e-11 and d2 > 1e-11)) and (
+        (d3 > 1e-11 and d4 < -1e-11) or (d3 < -1e-11 and d4 > 1e-11)
+    )
+
+
+def _merge_hole(outer: List[Tuple[float, float]], hole: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    """Bridge a CW hole ring cleanly into a CCW outer ring using rightmost-vertex visibility."""
+    h_idx = max(range(len(hole)), key=lambda i: (hole[i][0], hole[i][1]))
+    hp = hole[h_idx]
+    # Try outer vertices ordered by distance from hp (preferring x >= hp[0])
+    cand_indices = sorted(
+        range(len(outer)),
+        key=lambda i: (0 if outer[i][0] >= hp[0] - 1e-9 else 1, (outer[i][0] - hp[0]) ** 2 + (outer[i][1] - hp[1]) ** 2),
+    )
+    n_out = len(outer)
+    n_h = len(hole)
+    best_i = cand_indices[0]
+    for oi in cand_indices:
+        op = outer[oi]
+        blocked = False
+        for k in range(n_out):
+            if k == oi or (k + 1) % n_out == oi:
+                continue
+            if _seg_intersect_proper(hp, op, outer[k], outer[(k + 1) % n_out]):
+                blocked = True
+                break
+        if blocked:
+            continue
+        for k in range(n_h):
+            if k == h_idx or (k + 1) % n_h == h_idx:
+                continue
+            if _seg_intersect_proper(hp, op, hole[k], hole[(k + 1) % n_h]):
+                blocked = True
+                break
+        if not blocked:
+            best_i = oi
+            break
+    hole_rot = hole[h_idx:] + hole[:h_idx]
+    return outer[:best_i + 1] + hole_rot + [hole_rot[0], outer[best_i]] + outer[best_i + 1:]
+
+
+def _earclip_polygon(g: Polygon) -> List[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]]:
+    """Exact boundary-preserving ear-clipping triangulator (Shapely 2.0 / Pyodide fallback)."""
+    outer = _clean_ring(list(g.exterior.coords), want_ccw=True)
+    if len(outer) < 3:
+        return []
+    holes = []
+    for ring in g.interiors:
+        h = _clean_ring(list(ring.coords), want_ccw=False)
+        if len(h) >= 3:
+            holes.append(h)
+    holes.sort(key=lambda h: max(p[0] for p in h), reverse=True)
+    pts = outer
+    for h in holes:
+        pts = _merge_hole(pts, h)
+
+    tris: List[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = []
+    idx = list(range(len(pts)))
+    guard = 0
+    max_guard = len(pts) * len(pts) + 50
+    while len(idx) > 3 and guard < max_guard:
+        guard += 1
+        ear_found = False
+        m = len(idx)
+        for i in range(m):
+            ia, ib, ic = idx[(i - 1) % m], idx[i], idx[(i + 1) % m]
+            a, b, c = pts[ia], pts[ib], pts[ic]
+            cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if abs(cross) <= 1e-11:
+                # Collinear/zero-area ear: safely drop middle vertex
+                idx.pop(i)
+                ear_found = True
+                break
+            if cross < 0:
+                continue
+            # Ensure no other vertex lies inside triangle (a, b, c)
+            has_inside = False
+            for j in range(m):
+                ij = idx[j]
+                if ij == ia or ij == ib or ij == ic:
+                    continue
+                p = pts[ij]
+                if (abs(p[0] - a[0]) < 1e-9 and abs(p[1] - a[1]) < 1e-9) or \
+                   (abs(p[0] - b[0]) < 1e-9 and abs(p[1] - b[1]) < 1e-9) or \
+                   (abs(p[0] - c[0]) < 1e-9 and abs(p[1] - c[1]) < 1e-9):
+                    continue
+                if _pt_in_tri(p[0], p[1], a[0], a[1], b[0], b[1], c[0], c[1]):
+                    has_inside = True
+                    break
+            if not has_inside:
+                tris.append((a, b, c))
+                idx.pop(i)
+                ear_found = True
+                break
+        if not ear_found:
+            # Degenerate numerical tie-breaker: clip smallest positive-cross vertex
+            best_i = None
+            best_c = float("inf")
+            for i in range(m):
+                a, b, c = pts[idx[(i - 1) % m]], pts[idx[i]], pts[idx[(i + 1) % m]]
+                cr = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+                if cr > 0 and cr < best_c:
+                    best_c = cr
+                    best_i = i
+            if best_i is None:
+                break
+            a, b, c = pts[idx[(best_i - 1) % m]], pts[idx[best_i]], pts[idx[(best_i + 1) % m]]
+            tris.append((a, b, c))
+            idx.pop(best_i)
+    if len(idx) == 3:
+        a, b, c = pts[idx[0]], pts[idx[1]], pts[idx[2]]
+        if abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) > 1e-11:
+            tris.append((a, b, c))
+    return tris
+
+
+_USE_SHAPELY_CDT = hasattr(shapely, "constrained_delaunay_triangles")
+
+
 def _triangulate_poly_strips(
     poly_sz: Polygon,
     s_cuts: np.ndarray,
@@ -296,11 +453,12 @@ def _triangulate_poly_strips(
         for g in geoms:
             if g.geom_type != "Polygon" or g.area < 1e-6:
                 continue
-            cdt = shapely.constrained_delaunay_triangles(g)
-            for tri_poly in cdt.geoms:
-                coords = list(tri_poly.exterior.coords)[:3]
-                if len(coords) < 3:
-                    continue
+            if _USE_SHAPELY_CDT:
+                cdt = shapely.constrained_delaunay_triangles(g)
+                raw_tris = [list(tp.exterior.coords)[:3] for tp in cdt.geoms if len(tp.exterior.coords) >= 3]
+            else:
+                raw_tris = _earclip_polygon(g)
+            for coords in raw_tris:
                 (x0, y0), (x1, y1), (x2, y2) = coords[0], coords[1], coords[2]
                 cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
                 if abs(cross) < 1e-8:

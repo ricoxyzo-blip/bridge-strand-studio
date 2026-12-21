@@ -310,6 +310,198 @@ def mesh_to_stl_bytes(verts: np.ndarray, tris: np.ndarray, header_text: str = "B
     return hdr + struct.pack("<I", len(tris)) + arr.tobytes()
 
 
+def make_centered_box(extents: Tuple[float, float, float]) -> Tuple[np.ndarray, np.ndarray]:
+    """Create a watertight box centered at the origin with given (ex, ey, ez) extents."""
+    ex, ey, ez = float(extents[0]), float(extents[1]), float(extents[2])
+    return make_box(-ex * 0.5, ex * 0.5, -ey * 0.5, ey * 0.5, -ez * 0.5, ez * 0.5)
+
+
+def rotate_verts(verts: np.ndarray, angle_rad: float, axis: Tuple[float, float, float]) -> np.ndarray:
+    """Rotate (N, 3) vertices around an arbitrary axis through the origin (Rodrigues formula)."""
+    if len(verts) == 0:
+        return verts
+    ax = np.asarray(axis, dtype=np.float64)
+    norm = float(np.linalg.norm(ax))
+    if norm < 1e-12:
+        return verts.copy()
+    kx, ky, kz = ax / norm
+    c = math.cos(angle_rad)
+    s = math.sin(angle_rad)
+    t = 1.0 - c
+    R = np.array([
+        [t * kx * kx + c,      t * kx * ky - s * kz, t * kx * kz + s * ky],
+        [t * kx * ky + s * kz, t * ky * ky + c,      t * ky * kz - s * kx],
+        [t * kx * kz - s * ky, t * ky * kz + s * kx, t * kz * kz + c     ],
+    ], dtype=np.float64)
+    return verts @ R.T
+
+
+def make_cylinder(radius: float, height: float, sections: int = 36) -> Tuple[np.ndarray, np.ndarray]:
+    """Create a watertight Z-aligned cylinder centered at origin with outward normals."""
+    n = max(8, int(sections))
+    theta = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    cx = radius * np.cos(theta)
+    cy = radius * np.sin(theta)
+    hz = height * 0.5
+
+    verts = np.zeros((2 * n + 2, 3), dtype=np.float64)
+    verts[0:n, 0] = cx; verts[0:n, 1] = cy; verts[0:n, 2] = -hz
+    verts[n:2*n, 0] = cx; verts[n:2*n, 1] = cy; verts[n:2*n, 2] = hz
+    bot_c = 2 * n
+    top_c = 2 * n + 1
+    verts[bot_c] = [0.0, 0.0, -hz]
+    verts[top_c] = [0.0, 0.0, hz]
+
+    tris: List[List[int]] = []
+    for i in range(n):
+        j = (i + 1) % n
+        # Side wall (outward)
+        tris.append([i, j, n + j])
+        tris.append([i, n + j, n + i])
+        # Top cap (+Z)
+        tris.append([top_c, n + i, n + j])
+        # Bottom cap (-Z)
+        tris.append([bot_c, j, i])
+    return verts, np.array(tris, dtype=np.int32)
+
+
+def make_uv_sphere(radius: float = 1.0, lat_segs: int = 20, lon_segs: int = 32) -> Tuple[np.ndarray, np.ndarray]:
+    """Create a watertight unit/scaled UV sphere centered at origin with outward normals."""
+    n_lat = max(6, int(lat_segs))
+    n_lon = max(8, int(lon_segs))
+    n_rings = n_lat - 1
+    verts = np.zeros((2 + n_rings * n_lon, 3), dtype=np.float64)
+    verts[0] = [0.0, 0.0, -radius]  # South pole
+    verts[1] = [0.0, 0.0, radius]   # North pole
+
+    theta = np.linspace(0.0, 2.0 * math.pi, n_lon, endpoint=False)
+    cos_t = np.cos(theta)
+    sin_t = np.sin(theta)
+    for r in range(n_rings):
+        phi = -0.5 * math.pi + math.pi * (r + 1) / n_lat
+        rho = radius * math.cos(phi)
+        z = radius * math.sin(phi)
+        base = 2 + r * n_lon
+        verts[base:base + n_lon, 0] = rho * cos_t
+        verts[base:base + n_lon, 1] = rho * sin_t
+        verts[base:base + n_lon, 2] = z
+
+    tris: List[List[int]] = []
+    # South pole cap (-Z outward)
+    r0 = 2
+    for i in range(n_lon):
+        j = (i + 1) % n_lon
+        tris.append([0, r0 + j, r0 + i])
+    # Middle latitude bands
+    for r in range(n_rings - 1):
+        a = 2 + r * n_lon
+        b = 2 + (r + 1) * n_lon
+        for i in range(n_lon):
+            j = (i + 1) % n_lon
+            tris.append([a + i, a + j, b + j])
+            tris.append([a + i, b + j, b + i])
+    # North pole cap (+Z outward)
+    rl = 2 + (n_rings - 1) * n_lon
+    for i in range(n_lon):
+        j = (i + 1) % n_lon
+        tris.append([1, rl + i, rl + j])
+    return verts, np.array(tris, dtype=np.int32)
+
+
+def load_stl_bytes(data: bytes) -> Tuple[np.ndarray, np.ndarray]:
+    """Pure-NumPy STL parser supporting both Binary and ASCII STL files."""
+    if len(data) >= 84:
+        n_tris = struct.unpack("<I", data[80:84])[0]
+        if 84 + n_tris * 50 == len(data) and n_tris > 0:
+            dt = np.dtype([
+                ("normal", "<f4", (3,)),
+                ("v0", "<f4", (3,)),
+                ("v1", "<f4", (3,)),
+                ("v2", "<f4", (3,)),
+                ("attr", "<u2"),
+            ])
+            arr = np.frombuffer(data, dtype=dt, count=n_tris, offset=84)
+            verts = np.empty((n_tris, 3, 3), dtype=np.float64)
+            verts[:, 0, :] = arr["v0"]
+            verts[:, 1, :] = arr["v1"]
+            verts[:, 2, :] = arr["v2"]
+            verts = verts.reshape(-1, 3)
+            tris = np.arange(n_tris * 3, dtype=np.int32).reshape(-1, 3)
+            return verts, tris
+
+    # Fallback: ASCII STL
+    pts = []
+    for raw_line in data.decode("utf-8", errors="ignore").splitlines():
+        s = raw_line.strip()
+        if s.lower().startswith("vertex "):
+            toks = s.split()
+            if len(toks) >= 4:
+                pts.append([float(toks[1]), float(toks[2]), float(toks[3])])
+    n_tris = len(pts) // 3
+    if n_tris == 0:
+        raise ValueError("Invalid or empty STL file")
+    verts = np.array(pts[:n_tris * 3], dtype=np.float64)
+    tris = np.arange(n_tris * 3, dtype=np.int32).reshape(-1, 3)
+    return verts, tris
+
+
+def raycast_down_y(verts: np.ndarray, tris: np.ndarray, origins: np.ndarray) -> dict:
+    """
+    Exact pure-NumPy ray-triangle first-hit along -Y direction [0, -1, 0].
+    Returns {ray_index: highest_hit_y} for all rays hitting any triangle at y <= origin_y.
+    """
+    if len(tris) == 0 or len(origins) == 0:
+        return {}
+    v0 = verts[tris[:, 0]]
+    v1 = verts[tris[:, 1]]
+    v2 = verts[tris[:, 2]]
+
+    x0, y0, z0 = v0[:, 0], v0[:, 1], v0[:, 2]
+    x1, y1, z1 = v1[:, 0], v1[:, 1], v1[:, 2]
+    x2, y2, z2 = v2[:, 0], v2[:, 1], v2[:, 2]
+
+    e1x, e1z = x1 - x0, z1 - z0
+    e2x, e2z = x2 - x0, z2 - z0
+    det = e1x * e2z - e1z * e2x
+    valid = np.abs(det) > 1e-12
+    if not np.any(valid):
+        return {}
+
+    x0, y0, z0 = x0[valid], y0[valid], z0[valid]
+    y1, y2 = y1[valid], y2[valid]
+    e1x, e1z = e1x[valid], e1z[valid]
+    e2x, e2z = e2x[valid], e2z[valid]
+    inv_det = 1.0 / det[valid]
+
+    min_x = np.minimum(np.minimum(x0, x0 + e1x), x0 + e2x) - 1e-7
+    max_x = np.maximum(np.maximum(x0, x0 + e1x), x0 + e2x) + 1e-7
+    min_z = np.minimum(np.minimum(z0, z0 + e1z), z0 + e2z) - 1e-7
+    max_z = np.maximum(np.maximum(z0, z0 + e1z), z0 + e2z) + 1e-7
+
+    hits = {}
+    for r_idx in range(len(origins)):
+        ox, oy, oz = float(origins[r_idx, 0]), float(origins[r_idx, 1]), float(origins[r_idx, 2])
+        cand = np.where((ox >= min_x) & (ox <= max_x) & (oz >= min_z) & (oz <= max_z))[0]
+        if len(cand) == 0:
+            continue
+        dx = ox - x0[cand]
+        dz = oz - z0[cand]
+        invd = inv_det[cand]
+        u = (dx * e2z[cand] - dz * e2x[cand]) * invd
+        v = (e1x[cand] * dz - e1z[cand] * dx) * invd
+        inside = (u >= -1e-7) & (v >= -1e-7) & (u + v <= 1.0 + 1e-7)
+        if not np.any(inside):
+            continue
+        ci = cand[inside]
+        ui = u[inside]
+        vi = v[inside]
+        y_hit = (1.0 - ui - vi) * y0[ci] + ui * y1[ci] + vi * y2[ci]
+        below = y_hit <= oy + 1e-6
+        if np.any(below):
+            hits[r_idx] = float(np.max(y_hit[below]))
+    return hits
+
+
 def slice_mesh_segments(verts: np.ndarray, tris: np.ndarray, z: float) -> List[List[float]]:
     """Return 2D line segments [x1, y1, x2, y2] where mesh crosses plane Z."""
     z0 = verts[tris[:, 0], 2]

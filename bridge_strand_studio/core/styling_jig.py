@@ -14,9 +14,7 @@ from __future__ import annotations
 import math
 import numpy as np
 from typing import Dict, Any
-import trimesh
-
-from .mesh_utils import make_box, merge_meshes
+from .mesh_utils import make_box, make_centered_box, make_cylinder, rotate_verts, merge_meshes
 
 
 def generate_styling_jig_kit(
@@ -41,10 +39,10 @@ def generate_styling_jig_kit(
     plug_parts.append(make_box(cx_p - 2.4, cx_p + 2.4, -ph * 0.30, ph * 0.48, 9.0, 15.5))
     # Little diagonal guide wings on left & right of ridge
     for sign in (-1.0, 1.0):
-        wing = trimesh.creation.box(extents=[12.0, 3.2, 5.0])
-        wing.apply_transform(trimesh.transformations.rotation_matrix(sign * math.radians(-26.0), [0, 0, 1]))
-        wing.apply_translation([cx_p + sign * 6.5, ph * 0.18, 11.5])
-        plug_parts.append((wing.vertices.copy(), wing.faces.astype(np.int32)))
+        wv, wt = make_centered_box((12.0, 3.2, 5.0))
+        wv = rotate_verts(wv, sign * math.radians(-26.0), (0.0, 0.0, 1.0))
+        wv = wv + np.array([cx_p + sign * 6.5, ph * 0.18, 11.5])
+        plug_parts.append((wv, wt))
     plug_v, plug_t = merge_meshes(plug_parts)
 
     # ---------- 2. Wide-Tooth Beard Styling Comb (right-bottom of plate, X ~ +26mm, Y ~ -10mm) ----------
@@ -62,20 +60,16 @@ def generate_styling_jig_kit(
 
     # ---------- 3. Ø12mm Curling Barrel Rod with End Flanges (right-top, X ~ +26mm, Y ~ +34mm) ----------
     rod_parts = []
-    rod = trimesh.creation.cylinder(radius=6.0, height=78.0, sections=36)
-    rod.apply_transform(trimesh.transformations.rotation_matrix(math.pi * 0.5, [0, 1, 0]))
-    rod.apply_translation([cx_c, 34.0, 5.2])
-    rv = rod.vertices.copy()
+    rv, rt = make_cylinder(radius=6.0, height=78.0, sections=36)
+    rv = rotate_verts(rv, math.pi * 0.5, (0.0, 1.0, 0.0)) + np.array([cx_c, 34.0, 5.2])
     rv[:, 2] = np.maximum(rv[:, 2], 0.0)  # Flat bed contact for support-free printing
-    rod_parts.append((rv, rod.faces.astype(np.int32)))
+    rod_parts.append((rv, rt))
     # Twin end-stop flanges so rolled strands don't slip off the barrel
     for sign in (-1.0, 1.0):
-        flange = trimesh.creation.cylinder(radius=8.5, height=3.0, sections=36)
-        flange.apply_transform(trimesh.transformations.rotation_matrix(math.pi * 0.5, [0, 1, 0]))
-        flange.apply_translation([cx_c + sign * 39.0, 34.0, 5.2])
-        fv = flange.vertices.copy()
+        fv, ft = make_cylinder(radius=8.5, height=3.0, sections=36)
+        fv = rotate_verts(fv, math.pi * 0.5, (0.0, 1.0, 0.0)) + np.array([cx_c + sign * 39.0, 34.0, 5.2])
         fv[:, 2] = np.maximum(fv[:, 2], 0.0)
-        rod_parts.append((fv, flange.faces.astype(np.int32)))
+        rod_parts.append((fv, ft))
     rod_v, rod_t = merge_meshes(rod_parts)
 
     # Combine & center cleanly on print bed (Z_min = 0)

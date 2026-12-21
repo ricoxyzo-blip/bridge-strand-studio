@@ -16,12 +16,16 @@ import math
 import numpy as np
 from dataclasses import dataclass, asdict
 from typing import Dict, Any, Tuple, List, Optional
-import trimesh
-
 from .mesh_utils import (
     snap_to_layer,
     snap_pitch,
     make_box,
+    make_centered_box,
+    make_cylinder,
+    make_uv_sphere,
+    rotate_verts,
+    load_stl_bytes,
+    raycast_down_y,
     make_beams_batch,
     make_curved_strip_wall,
     merge_meshes,
@@ -123,9 +127,8 @@ def _build_mushroom_subject(frame_w: float, frame_h: float, frame_d: float, wt: 
     cap_rz = min(22.0, frame_d * 0.36)
     cx, cy, cz = 0.0, frame_h * 0.06, frame_d * 0.50
 
-    # Dome cap built with trimesh UV sphere squashed + flattened bottom
-    sph = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
-    v = sph.vertices.copy()
+    # Dome cap built with watertight UV sphere squashed + flattened bottom
+    v, sph_t = make_uv_sphere(radius=1.0, lat_segs=20, lon_segs=32)
     # Keep upper dome (y >= -0.15) by flattening bottom hemisphere softly into umbrella underside
     v[:, 1] = np.where(v[:, 1] < 0, v[:, 1] * 0.25, v[:, 1])
     v[:, 0] = v[:, 0] * cap_rx + cx
@@ -135,20 +138,18 @@ def _build_mushroom_subject(frame_w: float, frame_h: float, frame_d: float, wt: 
     # Stem connecting cap underside down to the bottom frame wall (y = -frame_h/2 + wt - 1.5)
     y_bot = -frame_h * 0.5 + wt - 1.5
     stem_len = cy - y_bot
-    stem = trimesh.creation.cylinder(radius=5.8, height=stem_len, sections=24)
+    sv, st = make_cylinder(radius=5.8, height=stem_len, sections=24)
     # Default cylinder is along Z; rotate 90 deg around X so it runs along Y!
-    rot_x = trimesh.transformations.rotation_matrix(math.pi * 0.5, [1, 0, 0])
-    stem.apply_transform(rot_x)
-    stem.apply_translation([cx, y_bot + stem_len * 0.5, cz])
+    sv = rotate_verts(sv, math.pi * 0.5, (1.0, 0.0, 0.0)) + np.array([cx, y_bot + stem_len * 0.5, cz])
 
     # Support bridge from stem to back bed (Z=0) so mushroom prints 100% support-free!
-    stem_back = trimesh.creation.box(extents=[9.0, stem_len * 0.75, cz])
-    stem_back.apply_translation([cx, y_bot + stem_len * 0.38, cz * 0.5])
+    bv, bt = make_centered_box((9.0, stem_len * 0.75, cz))
+    bv = bv + np.array([cx, y_bot + stem_len * 0.38, cz * 0.5])
 
     return merge_meshes([
-        (v, sph.faces.astype(np.int32)),
-        (stem.vertices, stem.faces.astype(np.int32)),
-        (stem_back.vertices, stem_back.faces.astype(np.int32)),
+        (v, sph_t),
+        (sv, st),
+        (bv, bt),
     ])
 
 
@@ -184,14 +185,14 @@ def _build_stylized_boat_subject(frame_w: float, frame_h: float, frame_d: float,
     chim_v, chim_t = make_box(-4.0, 3.0, y1 + 12.0, y1 + 21.0, 0.0, hull_z * 0.55)
 
     # Decorative Moon disc on Z=0..5mm in upper-left sky!
-    moon = trimesh.creation.cylinder(radius=11.0, height=5.0, sections=32)
-    moon.apply_translation([-frame_w * 0.22, frame_h * 0.26, 2.5])
+    mv, mt = make_cylinder(radius=11.0, height=5.0, sections=32)
+    mv = mv + np.array([-frame_w * 0.22, frame_h * 0.26, 2.5])
 
     return merge_meshes([
         (verts_h, tris_h),
         (cab_v, cab_t),
         (chim_v, chim_t),
-        (moon.vertices, moon.faces.astype(np.int32)),
+        (mv, mt),
     ])
 
 
@@ -222,35 +223,29 @@ def generate_suspended_scene(
     # 2. Subject mesh (built-in or user-uploaded STL auto-scaled & positioned!)
     subj_v = np.zeros((0, 3), dtype=np.float64)
     subj_t = np.zeros((0, 3), dtype=np.int32)
-    subj_tm: Optional[trimesh.Trimesh] = None
 
     inner_w = p.frame_width - 2 * wt
     inner_h = p.frame_height - 2 * wt
     water_top_y = -inner_h * 0.5 + inner_h * p.water_fill_ratio
 
     if custom_stl_bytes:
-        loaded = trimesh.load(trimesh.util.wrap_as_stream(custom_stl_bytes), file_type="stl")
-        if isinstance(loaded, trimesh.Scene):
-            loaded = trimesh.util.concatenate(tuple(loaded.geometry.values()))
+        lv, lt = load_stl_bytes(custom_stl_bytes)
         # Auto-fit into 55% of inner frame width/height/depth and rest back on Z=0 for support-free printing
-        ext = loaded.extents
-        scale = min((inner_w * 0.55) / max(ext[0], 1e-3),
-                    (inner_h * 0.55) / max(ext[1], 1e-3),
-                    (p.frame_depth * 0.65) / max(ext[2], 1e-3))
-        loaded.apply_scale(scale)
-        bmin, bmax = loaded.bounds
+        bmin, bmax = lv.min(axis=0), lv.max(axis=0)
+        ext = bmax - bmin
+        scale = min((inner_w * 0.55) / max(float(ext[0]), 1e-3),
+                    (inner_h * 0.55) / max(float(ext[1]), 1e-3),
+                    (p.frame_depth * 0.65) / max(float(ext[2]), 1e-3))
+        lv = lv * scale
+        bmin, bmax = lv.min(axis=0), lv.max(axis=0)
         cx, cy = 0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1])
         target_y = water_top_y if p.scene_type == "water_suspended" else 0.0
-        loaded.apply_translation([-cx, target_y - cy, -bmin[2]])
-        subj_v = np.asarray(loaded.vertices, dtype=np.float64)
-        subj_t = np.asarray(loaded.faces, dtype=np.int32)
-        subj_tm = loaded
+        lv = lv + np.array([-cx, target_y - cy, -bmin[2]])
+        subj_v, subj_t = lv, lt
     elif p.scene_type == "rain_mushroom":
         subj_v, subj_t = _build_mushroom_subject(p.frame_width, p.frame_height, p.frame_depth, wt)
-        subj_tm = trimesh.Trimesh(vertices=subj_v, faces=subj_t, process=False)
     elif p.scene_type == "water_suspended":
         subj_v, subj_t = _build_stylized_boat_subject(p.frame_width, p.frame_height, p.frame_depth, water_top_y)
-        subj_tm = trimesh.Trimesh(vertices=subj_v, faces=subj_t, process=False)
 
     # 3. Generate Horizontal Suspended Strands!
     z_start = snap_to_layer(max(p.back_wall_thickness + 0.6, 2.0), lh)
@@ -295,12 +290,9 @@ def generate_suspended_scene(
                 ray_meta.append((xf, z_bot, y_ceil, y_top_anch))
 
         hit_y_map: Dict[int, float] = {}
-        if subj_tm is not None and len(ray_origins) > 0:
+        if len(subj_t) > 0 and len(ray_origins) > 0:
             origins = np.array(ray_origins, dtype=np.float64)
-            dirs = np.tile(np.array([0.0, -1.0, 0.0]), (len(origins), 1))
-            locs, idx_ray, _ = subj_tm.ray.intersects_location(origins, dirs, multiple_hits=False)
-            for loc, r_idx in zip(locs, idx_ray):
-                hit_y_map[int(r_idx)] = float(loc[1])
+            hit_y_map = raycast_down_y(subj_v, subj_t, origins)
 
         for r_idx, (x, z_bot, y_ceil, y_top_anch) in enumerate(ray_meta):
             if r_idx in hit_y_map:

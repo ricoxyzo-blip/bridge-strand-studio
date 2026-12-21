@@ -683,9 +683,8 @@ async function ensureJigLoaded() {
     return true;
   });
   await Promise.all(jigParts.map(async (partName) => {
-    const r = await fetch(`/api/mesh?token=${currentToken}&part=${partName}`);
-    if (!r.ok) return;
-    const buf = await r.arrayBuffer();
+    const buf = await apiFetchMesh(currentToken, partName);
+    if (!buf) return;
     const triCount = new Uint32Array(buf, 0, 1)[0];
     const floats = new Float32Array(buf, 4);
     const vbo = gl.createBuffer();
@@ -796,9 +795,8 @@ function onHeatTune() {
     if (restyleAbort) restyleAbort.abort();
     restyleAbort = new AbortController();
     try {
-      const r = await fetch(`/api/restyle?token=${currentToken}&droop=${d}&curl=${c}`, { signal: restyleAbort.signal });
-      if (!r.ok) return;
-      const buf = await r.arrayBuffer();
+      const buf = await apiRestyle(currentToken, d, c, restyleAbort.signal);
+      if (!buf || restyleAbort.signal.aborted) return;
       const triCount = new Uint32Array(buf, 0, 1)[0];
       const floats = new Float32Array(buf, 4);
       const old = meshBuffers.find(m => m.name === "styled_strands");
@@ -920,6 +918,131 @@ glCanvas.addEventListener("touchmove", (e) => {
 glCanvas.addEventListener("touchend", () => { touchMode = null; });
 window.addEventListener("resize", renderGL);
 
+// ==================== DUAL-MODE ENGINE (PYTHON SERVER + IN-BROWSER PYODIDE WASM) ====================
+let runtimeMode = null; // "server" | "wasm"
+let pyWorker = null;
+let pyReqId = 0;
+const pyPending = new Map();
+
+function setLoadingText(msg) {
+  const el = document.getElementById("loadingOverlay");
+  if (el) el.textContent = msg;
+}
+
+function callPyWorker(action, args) {
+  return new Promise((resolve, reject) => {
+    if (!pyWorker) {
+      pyWorker = new Worker("./py_worker.js");
+      pyWorker.onmessage = (ev) => {
+        const d = ev.data;
+        if (d.type === "progress") {
+          setLoadingText(d.message);
+          return;
+        }
+        const entry = pyPending.get(d.id);
+        if (!entry) return;
+        pyPending.delete(d.id);
+        if (d.ok) entry.resolve(d.result);
+        else entry.reject(new Error(d.error || "WASM engine error"));
+      };
+      pyWorker.onerror = (err) => {
+        for (const [, entry] of pyPending) entry.reject(new Error(err.message || "Worker error"));
+        pyPending.clear();
+      };
+    }
+    const id = ++pyReqId;
+    pyPending.set(id, { resolve, reject });
+    pyWorker.postMessage({ id, action, args });
+  });
+}
+
+let detectPromise = null;
+async function ensureRuntimeMode() {
+  if (runtimeMode) return runtimeMode;
+  if (detectPromise) return detectPromise;
+  detectPromise = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1200);
+      const r = await fetch("/api/health", { signal: ctrl.signal, cache: "no-store" });
+      clearTimeout(t);
+      if (r.ok) {
+        const ct = r.headers.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          const j = await r.json();
+          if (j && j.ok) {
+            runtimeMode = "server";
+            return runtimeMode;
+          }
+        }
+      }
+    } catch (_) {}
+    runtimeMode = "wasm";
+    setLoadingText("正在启动纯浏览器 3D 几何引擎（首次加载约 5-10 秒，后续秒开）...");
+    await callPyWorker("init", {});
+    return runtimeMode;
+  })();
+  return detectPromise;
+}
+
+async function apiGenerate(payload, signal) {
+  const mode = await ensureRuntimeMode();
+  if (mode === "server") {
+    const resp = await fetch("/api/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify(payload),
+    });
+    return await resp.json();
+  }
+  setLoadingText("正在生成高精度水密 3D 网格…");
+  return await callPyWorker("generate", payload);
+}
+
+async function apiFetchMesh(token, partName, signal) {
+  const mode = await ensureRuntimeMode();
+  if (mode === "server") {
+    const r = await fetch(`/api/mesh?token=${token}&part=${partName}`, signal ? { signal } : undefined);
+    if (!r.ok) return null;
+    return await r.arrayBuffer();
+  }
+  return await callPyWorker("mesh", { token, part: partName });
+}
+
+async function apiRestyle(token, droop, curl, signal) {
+  const mode = await ensureRuntimeMode();
+  if (mode === "server") {
+    const r = await fetch(`/api/restyle?token=${token}&droop=${droop}&curl=${curl}`, { signal });
+    if (!r.ok) return null;
+    return await r.arrayBuffer();
+  }
+  return await callPyWorker("restyle", { token, droop, curl });
+}
+
+async function apiSlice(token, z, signal) {
+  const mode = await ensureRuntimeMode();
+  if (mode === "server") {
+    const r = await fetch(`/api/slice?token=${token}&z=${z.toFixed(4)}`, { signal });
+    return await r.json();
+  }
+  return await callPyWorker("slice", { token, z });
+}
+
+function triggerBlobDownload(buf, filename, mime) {
+  const blob = new Blob([buf], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 1000);
+}
+
 // ==================== API INTEGRATION ====================
 let genAbort = null;
 let sliceAbort = null;
@@ -929,18 +1052,13 @@ async function generateNow() {
   genAbort = new AbortController();
   const signal = genAbort.signal;
   document.getElementById("loadingOverlay").classList.add("show");
+  if (runtimeMode) setLoadingText("正在生成高精度水密 3D 网格…");
   try {
-    const resp = await fetch("/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal,
-      body: JSON.stringify({
-        mode: currentMode,
-        params: paramValues[currentMode],
-        custom_stl_b64: currentMode === "suspended_scene" ? customStlBase64 : null,
-      }),
-    });
-    const data = await resp.json();
+    const data = await apiGenerate({
+      mode: currentMode,
+      params: paramValues[currentMode],
+      custom_stl_b64: currentMode === "suspended_scene" ? customStlBase64 : null,
+    }, signal);
     if (signal.aborted) return;
     if (!data.ok) { alert("生成失败: " + data.error); return; }
 
@@ -952,12 +1070,21 @@ async function generateNow() {
     hasHeadPreview = previewParts.includes("mannequin_head");
     const allPartNames = [...data.parts, ...previewParts];
 
-    // Fetch binary meshes for each printable + preview part in parallel
-    const fetched = await Promise.all(allPartNames.map(async (partName) => {
-      const r = await fetch(`/api/mesh?token=${currentToken}&part=${partName}`, { signal });
-      const buf = await r.arrayBuffer();
-      return { partName, buf };
-    }));
+    // Fetch binary meshes for each printable + preview part
+    const fetched = [];
+    if (runtimeMode === "server") {
+      const arr = await Promise.all(allPartNames.map(async (partName) => {
+        const buf = await apiFetchMesh(currentToken, partName, signal);
+        return { partName, buf };
+      }));
+      fetched.push(...arr);
+    } else {
+      for (const partName of allPartNames) {
+        if (signal.aborted) return;
+        const buf = await apiFetchMesh(currentToken, partName, signal);
+        fetched.push({ partName, buf });
+      }
+    }
     if (signal.aborted) return;
 
     meshBuffers.forEach(m => gl.deleteBuffer(m.vbo));
@@ -1055,8 +1182,8 @@ async function fetchSlice(z) {
   if (sliceAbort) sliceAbort.abort();
   sliceAbort = new AbortController();
   try {
-    const r = await fetch(`/api/slice?token=${currentToken}&z=${z.toFixed(4)}`, { signal: sliceAbort.signal });
-    const data = await r.json();
+    const data = await apiSlice(currentToken, z, sliceAbort.signal);
+    if (sliceAbort.signal.aborted) return;
     const c = document.getElementById("sliceCanvas");
     const dpr = window.devicePixelRatio || 1;
     const cw = Math.max(200, Math.round(c.clientWidth));
@@ -1098,14 +1225,41 @@ async function fetchSlice(z) {
   }
 }
 
-function exportFile(fmt) {
+async function exportFile(fmt) {
   if (!currentToken) return;
   const name = currentMode === "santa_beard" ? "santa_claus_beard" : (currentMode === "grass_grid" ? "grass_gridfinity" : "suspended_scene");
+  if (runtimeMode === "wasm") {
+    setLoadingText(`正在打包导出 .${fmt.toUpperCase()} 文件…`);
+    document.getElementById("loadingOverlay").classList.add("show");
+    try {
+      const buf = await callPyWorker("export", { token: currentToken, fmt, name });
+      const mime = fmt === "3mf" ? "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" : "application/octet-stream";
+      triggerBlobDownload(buf, `${name}.${fmt}`, mime);
+    } catch (e) {
+      alert("导出失败: " + e.message);
+    } finally {
+      document.getElementById("loadingOverlay").classList.remove("show");
+    }
+    return;
+  }
   window.location.href = `/api/export/${fmt}?token=${currentToken}&name=${name}`;
 }
 
-function exportJig() {
+async function exportJig() {
   if (!currentToken) return;
+  if (runtimeMode === "wasm") {
+    setLoadingText("正在打包导出定型治具 .3MF…");
+    document.getElementById("loadingOverlay").classList.add("show");
+    try {
+      const buf = await callPyWorker("export_jig", { token: currentToken, fmt: "3mf" });
+      triggerBlobDownload(buf, "santa_beard_styling_jig.3mf", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
+    } catch (e) {
+      alert("导出治具失败: " + e.message);
+    } finally {
+      document.getElementById("loadingOverlay").classList.remove("show");
+    }
+    return;
+  }
   window.location.href = `/api/export/jig?token=${currentToken}`;
 }
 

@@ -1,0 +1,331 @@
+/* Bridge-Strand Studio — In-Browser Pyodide (WebAssembly) 3D CAD Worker
+ * Runs the exact same Python core/ modules (NumPy + Shapely/GEOS) directly in the visitor's browser
+ * for 100% serverless, free-forever GitHub Pages hosting with zero cold-starts or server limits.
+ */
+
+const PYODIDE_CDNS = [
+  "https://cdn.jsdelivr.net/pyodide/v0.27.5/full/",
+  "https://fastly.jsdelivr.net/pyodide/v0.27.5/full/",
+  "https://unpkg.com/pyodide@0.27.5/",
+];
+
+const CORE_FILES = [
+  "__init__.py",
+  "mesh_utils.py",
+  "head_and_styling.py",
+  "styling_jig.py",
+  "santa_beard.py",
+  "grass_grid.py",
+  "suspended_scene.py",
+  "exporter_3mf.py",
+];
+
+let pyodide = null;
+let initPromise = null;
+
+function reportProgress(msg) {
+  self.postMessage({ type: "progress", message: msg });
+}
+
+async function loadPyodideWithFallback() {
+  let lastErr = null;
+  for (const baseUrl of PYODIDE_CDNS) {
+    try {
+      reportProgress("正在加载在线 3D 几何内核 (Python WASM)...");
+      importScripts(baseUrl + "pyodide.js");
+      const py = await loadPyodide({ indexURL: baseUrl });
+      reportProgress("正在加载 NumPy & Shapely CAD 引擎（首次约 5-10 秒，后续秒开）...");
+      await py.loadPackage(["numpy", "shapely"]);
+      return py;
+    } catch (e) {
+      lastErr = e;
+      console.warn("Pyodide CDN fallback:", baseUrl, e);
+    }
+  }
+  throw lastErr || new Error("无法加载在线 Python 引擎，请检查网络连接");
+}
+
+async function initEngine() {
+  if (pyodide) return pyodide;
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    const py = await loadPyodideWithFallback();
+    reportProgress("正在装载桥接细丝 3D 生成模块...");
+    try { py.FS.mkdir("/home/pyodide/core"); } catch (_) {}
+
+    const base = self.location.href.replace(/\/[^/]*$/, "/");
+    await Promise.all(CORE_FILES.map(async (fname) => {
+      const resp = await fetch(base + "core/" + fname, { cache: "no-cache" });
+      if (!resp.ok) throw new Error("Failed to load core/" + fname + " (" + resp.status + ")");
+      const text = await resp.text();
+      py.FS.writeFile("/home/pyodide/core/" + fname, text);
+    }));
+
+    await py.runPythonAsync(`
+import sys, os, json, uuid, struct, base64
+from dataclasses import fields
+import numpy as np
+
+if "/home/pyodide" not in sys.path:
+    sys.path.insert(0, "/home/pyodide")
+
+from core.santa_beard import SantaBeardParams, generate_santa_beard
+from core.head_and_styling import generate_styled_santa_strands
+from core.styling_jig import generate_styling_jig_kit
+from core.grass_grid import GrassGridParams, generate_grass_grid
+from core.suspended_scene import SuspendedSceneParams, generate_suspended_scene
+from core.mesh_utils import mesh_to_stl_bytes, slice_mesh_segments
+from core.exporter_3mf import mesh_to_3mf_bytes
+
+MODEL_CACHE = {}
+CACHE_ORDER = []
+MAX_CACHE_ITEMS = 8
+
+def _cache_put(token, data):
+    MODEL_CACHE[token] = data
+    CACHE_ORDER.append(token)
+    while len(CACHE_ORDER) > MAX_CACHE_ITEMS:
+        old = CACHE_ORDER.pop(0)
+        MODEL_CACHE.pop(old, None)
+
+def _coerce_dataclass(cls, raw):
+    kwargs = {}
+    valid = {f.name: f for f in fields(cls)}
+    for k, v in (raw or {}).items():
+        if k not in valid:
+            continue
+        default_val = getattr(cls, k, None)
+        try:
+            if isinstance(default_val, bool):
+                kwargs[k] = bool(v) if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes")
+            elif isinstance(default_val, int):
+                kwargs[k] = int(round(float(v)))
+            elif isinstance(default_val, float):
+                kwargs[k] = float(v)
+            else:
+                kwargs[k] = v
+        except Exception:
+            pass
+    return cls(**kwargs)
+
+def _pack_mesh_binary(verts, tris, smooth=False):
+    if len(tris) == 0 or len(verts) == 0:
+        return struct.pack("<I", 0)
+    v0 = verts[tris[:, 0]]
+    v1 = verts[tris[:, 1]]
+    v2 = verts[tris[:, 2]]
+    face_n = np.cross(v1 - v0, v2 - v0)
+
+    out = np.empty((len(tris), 3, 6), dtype=np.float32)
+    out[:, 0, 0:3] = v0
+    out[:, 1, 0:3] = v1
+    out[:, 2, 0:3] = v2
+
+    if smooth:
+        v_norm = np.zeros((len(verts), 3), dtype=np.float64)
+        np.add.at(v_norm, tris[:, 0], face_n)
+        np.add.at(v_norm, tris[:, 1], face_n)
+        np.add.at(v_norm, tris[:, 2], face_n)
+        v_norm /= np.maximum(np.linalg.norm(v_norm, axis=1, keepdims=True), 1e-12)
+        out[:, 0, 3:6] = v_norm[tris[:, 0]]
+        out[:, 1, 3:6] = v_norm[tris[:, 1]]
+        out[:, 2, 3:6] = v_norm[tris[:, 2]]
+    else:
+        norms = np.linalg.norm(face_n, axis=1, keepdims=True)
+        normals = np.divide(face_n, np.maximum(norms, 1e-12))
+        out[:, 0, 3:6] = normals
+        out[:, 1, 3:6] = normals
+        out[:, 2, 3:6] = normals
+
+    return struct.pack("<I", len(tris)) + out.tobytes()
+
+def api_generate(payload_json):
+    payload = json.loads(payload_json)
+    mode = payload.get("mode", "santa_beard")
+    raw_params = payload.get("params", {})
+    custom_stl_b64 = payload.get("custom_stl_b64")
+    custom_stl_bytes = None
+    if custom_stl_b64:
+        if "," in custom_stl_b64:
+            custom_stl_b64 = custom_stl_b64.split(",", 1)[1]
+        custom_stl_bytes = base64.b64decode(custom_stl_b64)
+
+    if mode == "santa_beard":
+        p = _coerce_dataclass(SantaBeardParams, raw_params)
+        result = generate_santa_beard(p)
+    elif mode == "grass_grid":
+        p = _coerce_dataclass(GrassGridParams, raw_params)
+        result = generate_grass_grid(p)
+    elif mode == "suspended_scene":
+        p = _coerce_dataclass(SuspendedSceneParams, raw_params)
+        result = generate_suspended_scene(p, custom_stl_bytes=custom_stl_bytes)
+    else:
+        return json.dumps({"ok": False, "error": f"Unknown mode: {mode}"})
+
+    token = uuid.uuid4().hex[:12]
+    all_v = result["verts"]
+    bmin = all_v.min(axis=0).tolist() if len(all_v) else [0, 0, 0]
+    bmax = all_v.max(axis=0).tolist() if len(all_v) else [0, 0, 0]
+    entry = {
+        "mode": mode,
+        "verts": result["verts"],
+        "tris": result["tris"],
+        "parts": result["parts"],
+        "preview_parts": result.get("preview_parts", {}),
+        "styling_context": result.get("styling_context"),
+        "stats": result["stats"],
+        "bmin": bmin,
+        "bmax": bmax,
+    }
+    _cache_put(token, entry)
+    return json.dumps({
+        "ok": True,
+        "token": token,
+        "mode": mode,
+        "parts": list(result["parts"].keys()),
+        "preview_parts": list(entry["preview_parts"].keys()),
+        "stats": result["stats"],
+        "bounds": {"min": bmin, "max": bmax},
+    }, ensure_ascii=False)
+
+def api_mesh(token, part):
+    item = MODEL_CACHE.get(token)
+    if not item:
+        raise KeyError("Model token expired")
+    if part in ("parting_plug", "beard_comb", "curl_rod"):
+        if "jig_parts" not in item:
+            pdict = item.get("stats", {}).get("params", {})
+            mw = float(pdict.get("mouth_half_width", 23.0))
+            mh = float(pdict.get("mouth_top_z", 64.0)) - float(pdict.get("mouth_bottom_z", 39.0))
+            item["jig_parts"] = generate_styling_jig_kit(mw, max(16.0, mh))["parts"]
+        v, t = item["jig_parts"][part]
+    elif part == "all":
+        v, t = item["verts"], item["tris"]
+    elif part in item["parts"]:
+        v, t = item["parts"][part]
+    elif part in item.get("preview_parts", {}):
+        v, t = item["preview_parts"][part]
+    else:
+        raise KeyError(f"Unknown part: {part}")
+    return _pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "ear_straps")))
+
+def api_restyle(token, droop, curl):
+    item = MODEL_CACHE.get(token)
+    if not item or not item.get("styling_context"):
+        raise KeyError("No styling context")
+    ctx = item["styling_context"]
+    sv, st = generate_styled_santa_strands(
+        ctx["strand_meta"],
+        droop_strength=float(droop),
+        curl_strength=float(curl),
+        strand_width=ctx["strand_width"],
+        strand_thickness=ctx["strand_height"],
+        shift=ctx["shift"],
+        jaw_width=ctx.get("jaw_width", 136.0),
+    )
+    item["preview_parts"]["styled_strands"] = (sv, st)
+    return _pack_mesh_binary(sv, st)
+
+def api_slice(token, z):
+    item = MODEL_CACHE.get(token)
+    if not item:
+        raise KeyError("Model token expired")
+    segs = slice_mesh_segments(item["verts"], item["tris"], float(z))
+    return json.dumps({
+        "z": float(z),
+        "segments": segs,
+        "min": item["bmin"][:2],
+        "max": item["bmax"][:2],
+    })
+
+def api_export(token, fmt, name):
+    item = MODEL_CACHE.get(token)
+    if not item:
+        raise KeyError("Model token expired")
+    if fmt == "stl":
+        return mesh_to_stl_bytes(item["verts"], item["tris"], header_text=f"Bridge-Strand Studio: {name}")
+    return mesh_to_3mf_bytes(
+        item["verts"], item["tris"],
+        model_name=name,
+        slicer_profile=item["stats"].get("slicer_profile", {}),
+    )
+
+def api_export_jig(token, fmt):
+    mw, mh = 23.0, 25.0
+    item = MODEL_CACHE.get(token)
+    if item:
+        pdict = item.get("stats", {}).get("params", {})
+        mw = float(pdict.get("mouth_half_width", 23.0))
+        mh = float(pdict.get("mouth_top_z", 64.0)) - float(pdict.get("mouth_bottom_z", 39.0))
+    jig = generate_styling_jig_kit(mouth_half_width=mw, mouth_height=max(16.0, mh))
+    if fmt == "stl":
+        return mesh_to_stl_bytes(jig["verts"], jig["tris"], header_text="Santa Beard 70C Styling Jig")
+    return mesh_to_3mf_bytes(
+        jig["verts"], jig["tris"],
+        model_name="santa_beard_styling_jig",
+        slicer_profile=jig["stats"]["slicer_profile"],
+    )
+`);
+    pyodide = py;
+    reportProgress("引擎就绪，正在生成 3D 模型...");
+    return py;
+  })();
+  return initPromise;
+}
+
+function pyBytesToArrayBuffer(pyObj) {
+  const u8 = pyObj.toJs({ create_proxies: false });
+  pyObj.destroy();
+  // Slice into a dedicated transferable ArrayBuffer
+  return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+}
+
+self.onmessage = async (ev) => {
+  const { id, action, args } = ev.data;
+  try {
+    const py = await initEngine();
+    if (action === "init") {
+      self.postMessage({ id, ok: true, result: { ready: true } });
+      return;
+    }
+    if (action === "generate") {
+      const fn = py.globals.get("api_generate");
+      const jsonStr = fn(JSON.stringify(args));
+      fn.destroy();
+      self.postMessage({ id, ok: true, result: JSON.parse(jsonStr) });
+    } else if (action === "mesh") {
+      const fn = py.globals.get("api_mesh");
+      const res = fn(args.token, args.part);
+      fn.destroy();
+      const buf = pyBytesToArrayBuffer(res);
+      self.postMessage({ id, ok: true, result: buf }, [buf]);
+    } else if (action === "restyle") {
+      const fn = py.globals.get("api_restyle");
+      const res = fn(args.token, args.droop, args.curl);
+      fn.destroy();
+      const buf = pyBytesToArrayBuffer(res);
+      self.postMessage({ id, ok: true, result: buf }, [buf]);
+    } else if (action === "slice") {
+      const fn = py.globals.get("api_slice");
+      const jsonStr = fn(args.token, args.z);
+      fn.destroy();
+      self.postMessage({ id, ok: true, result: JSON.parse(jsonStr) });
+    } else if (action === "export") {
+      const fn = py.globals.get("api_export");
+      const res = fn(args.token, args.fmt, args.name);
+      fn.destroy();
+      const buf = pyBytesToArrayBuffer(res);
+      self.postMessage({ id, ok: true, result: buf }, [buf]);
+    } else if (action === "export_jig") {
+      const fn = py.globals.get("api_export_jig");
+      const res = fn(args.token, args.fmt || "3mf");
+      fn.destroy();
+      const buf = pyBytesToArrayBuffer(res);
+      self.postMessage({ id, ok: true, result: buf }, [buf]);
+    } else {
+      throw new Error("Unknown worker action: " + action);
+    }
+  } catch (err) {
+    self.postMessage({ id, ok: false, error: String(err && err.message ? err.message : err) });
+  }
+};

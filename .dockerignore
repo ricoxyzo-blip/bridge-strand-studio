@@ -1,0 +1,11 @@
+.git/
+output/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.stl
+*.3mf
+*.bat
+bridge_strand_studio/test_suite.py
+bridge_strand_studio/audit_project.py
+bridge_strand_studio/generate_santa_beard.py

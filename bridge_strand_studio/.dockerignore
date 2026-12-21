@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+.git/
+output/
+*.stl
+*.3mf
+test_suite.py
+audit_project.py
+generate_santa_beard.py

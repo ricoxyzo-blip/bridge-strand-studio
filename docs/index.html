@@ -3,30 +3,40 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23191b1f'/%3E%3Cpath d='M14 22h36M14 32h36M14 42h24' stroke='%23e9ebef' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='47' cy='42' r='3.5' fill='%23c84b31'/%3E%3C/svg%3E" />
-<title>圣诞胡须生成器</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23b83b3b'/%3E%3Cpath d='M16 26c6 0 11 4 16 4s10-4 16-4c0 16-7 25-16 25S16 42 16 26z' fill='%23f6f2ec'/%3E%3Cpath d='M21 26c4-3 8-3 11 0 3-3 7-3 11 0' stroke='%23b83b3b' stroke-width='3' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
+<title>圣诞胡须生成器 · Winter Craft</title>
 <style>
   :root {
-    --bg: #131416;
-    --panel: #191b1f;
-    --surface: #212429;
-    --surface-hover: #2a2e35;
-    --border: #2c3037;
-    --border-strong: #3d424c;
-    --text: #e9ebef;
-    --text-dim: #bec4ce;
-    --muted: #969da9;
-    --accent: #c84b31;
-    --accent-hover: #d6573d;
-    --ok: #5fa07e;
-    --warn: #d49b4b;
-    --err: #d1605e;
+    /* Nordic Winter Atelier palette — distinct from Bambu Lab MakerLab */
+    --header-bg: #f6f2ec;
+    --header-border: #e3dcd1;
+    --header-text: #211c18;
+    --header-muted: #74695e;
+    --stage-bg: #2f2c29;
+    --panel: #211f1d;
+    --panel-elev: #2c2926;
+    --panel-input: #181614;
+    --surface: #2f2c28;
+    --surface-hover: #3a3631;
+    --border: rgba(255, 246, 232, 0.09);
+    --border-strong: rgba(255, 246, 232, 0.18);
+    --text: #f5efe6;
+    --text-dim: #cfc6b8;
+    --muted: #9c9284;
+    --accent: #b83b3b;
+    --accent-hover: #a03030;
+    --accent-soft: rgba(184, 59, 59, 0.18);
+    --accent-hi: #e59387;
+    --gold: #c99c52;
+    --ok: #56a876;
+    --warn: #d8a24a;
+    --err: #d96459;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-    font-size: 12px;
-    background: var(--bg);
+    font-family: "Open Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 12.5px;
+    background: var(--stage-bg);
     color: var(--text);
     height: 100vh;
     overflow: hidden;
@@ -36,45 +46,44 @@
   }
 
   /* Custom subtle scrollbars */
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: #32363f; border-radius: 3px; }
-  ::-webkit-scrollbar-thumb:hover { background: #454a56; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.28); }
 
-  /* Header */
+  /* Crisp white MakerLab Top Header Bar (54px) */
   header {
-    height: 46px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--border);
-    padding: 0 14px;
+    height: 54px;
+    background: var(--header-bg);
+    border-bottom: 1px solid var(--header-border);
+    padding: 0 18px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 14px;
     flex-shrink: 0;
+    z-index: 30;
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 9px;
-    font-weight: 600;
-    font-size: 13.5px;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 15px;
     letter-spacing: -0.01em;
-    color: var(--text);
+    color: var(--header-text);
     flex-shrink: 0;
   }
-  .brand-mark {
-    width: 18px;
-    height: 18px;
-    display: block;
-    flex-shrink: 0;
-  }
+  .brand-mark { width: 24px; height: 24px; display: block; flex-shrink: 0; }
   .brand-sub {
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--muted);
-    padding-left: 9px;
-    border-left: 1px solid var(--border);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--header-muted);
+    background: #ece6dc;
+    border: 1px solid #dfd6c8;
+    padding: 2.5px 8px;
+    border-radius: 99px;
+    letter-spacing: 0.02em;
   }
   .header-right {
     display: flex;
@@ -82,80 +91,323 @@
     gap: 8px;
     min-width: 0;
   }
+  .header-divider {
+    width: 1px;
+    height: 18px;
+    background: #dbd2c4;
+    margin: 0 2px;
+  }
+  .header-select {
+    background: #eee8df;
+    color: var(--header-text);
+    border: 1px solid #dbd2c4;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    width: auto;
+    min-width: 162px;
+    cursor: pointer;
+    outline: none;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .header-select:hover, .header-select:focus { border-color: #c2b6a4; background: #fbf8f4; }
+  .header-ghost-btn {
+    background: #eee8df;
+    color: var(--header-text);
+    border: 1px solid #dbd2c4;
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .header-ghost-btn:hover { background: #e5ddd1; border-color: #c9beac; }
+  .header-export-btn {
+    background: var(--accent);
+    color: #fbf7f2;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    padding: 7px 16px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    box-shadow: 0 2px 8px rgba(184, 59, 59, 0.22);
+    transition: background 0.14s, transform 0.08s;
+  }
+  .header-export-btn:hover { background: var(--accent-hover); }
+  .header-export-btn:active { transform: translateY(1px); }
+
+  /* Full-bleed Studio Workspace (warm graphite-taupe cyclorama) */
+  .main {
+    position: relative;
+    flex: 1;
+    display: block;
+    min-height: 0;
+    background: radial-gradient(circle at 38% 42%, #47433e 0%, #312e2b 72%, #23211e 100%);
+    overflow: hidden;
+  }
+
+  /* 3D Viewport occupies the entire visible studio canvas left of the floating panel */
+  .viewport-wrap {
+    position: absolute;
+    inset: 0;
+    right: 368px;
+    min-width: 0;
+    min-height: 0;
+    background: transparent;
+    overflow: hidden;
+  }
+  #glCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  #glCanvas:active { cursor: grabbing; }
+
+  /* Left Floating Vertical Pill Docks (MakerLab Make My Vase signature!) */
+  .left-docks {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    z-index: 8;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    pointer-events: none;
+  }
+  .dock-group {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px;
+    background: rgba(29, 27, 25, 0.90);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.30);
+    pointer-events: auto;
+  }
+  .dock-btn {
+    width: 48px;
+    padding: 6px 2px;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 10px;
+    font-weight: 500;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s, color 0.14s;
+  }
+  .dock-btn svg { width: 17px; height: 17px; stroke-width: 1.85; flex-shrink: 0; }
+  .dock-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+  .dock-btn.active { background: var(--accent); color: #fff; font-weight: 600; }
+  .dock-btn.active.subtle { background: rgba(255, 255, 255, 0.16); color: #fff; }
+  .dock-sep { height: 1px; background: var(--border); margin: 3px 6px; }
+
+  /* Floating Right Parameter Card (signature Make My Vase panel!) */
+  .param-panel {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: 348px;
+    z-index: 10;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.34);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-header {
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .panel-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--text);
+    letter-spacing: 0.01em;
+  }
+  .panel-title::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--gold);
+    box-shadow: 0 0 0 3px rgba(201, 156, 82, 0.20);
+    display: inline-block;
+  }
+  .panel-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 15px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .panel-footer {
+    padding: 10px 15px 12px;
+    border-top: 1px solid var(--border);
+    background: rgba(24, 22, 20, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .panel-footer-link {
+    background: transparent;
+    border: 1px solid var(--border-strong);
+    color: var(--text-dim);
+    border-radius: 8px;
+    padding: 6px 11px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .panel-footer-link:hover {
+    background: var(--surface-hover);
+    border-color: rgba(245, 239, 230, 0.28);
+    color: var(--text);
+  }
+  .panel-footer-link span.arrow { color: var(--accent-hi); font-weight: 700; }
+
+  /* Preset pill strip inside card header */
   .presets {
     display: inline-flex;
-    background: var(--bg);
+    background: var(--panel-input);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 2px;
-    gap: 2px;
+    gap: 1px;
   }
   .preset-btn {
     flex: 0 0 auto;
     background: transparent;
     color: var(--muted);
     border: none;
-    padding: 4px 10px;
-    border-radius: 4px;
-    font-size: 11.5px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
     transition: background 0.12s, color 0.12s;
   }
-  .preset-btn:hover { color: var(--text); background: var(--surface); }
-  .preset-btn.active { background: var(--surface-hover); color: #fff; font-weight: 600; }
-  .share-btn {
-    background: transparent;
-    color: var(--text-dim);
-    border: 1px solid var(--border);
-    padding: 5px 10px;
-    border-radius: 6px;
-    font-size: 11.5px;
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-    flex-shrink: 0;
-    transition: background 0.12s, border-color 0.12s, color 0.12s;
-  }
-  .share-btn:hover { background: var(--surface); border-color: var(--border-strong); color: #fff; }
+  .preset-btn:hover { color: #fff; }
+  .preset-btn.active { background: #3b3530; color: var(--text); font-weight: 600; }
 
-  /* Layout */
-  .main {
-    flex: 1;
-    display: grid;
-    grid-template-columns: 276px minmax(380px, 1fr) 276px;
-    min-height: 0;
-  }
-  .sidebar, .rightbar {
-    background: var(--panel);
-    overflow-y: auto;
+  /* Sections & visual option tile grids (like Make My Vase shape cards!) */
+  .section { display: flex; flex-direction: column; gap: 8px; }
+  .section-head {
     display: flex;
-    flex-direction: column;
-  }
-  .sidebar { border-right: 1px solid var(--border); padding: 14px; gap: 14px; }
-  .rightbar { border-left: 1px solid var(--border); }
-
-  /* Flat hairline sections */
-  .section {
-    display: flex;
-    flex-direction: column;
-    gap: 11px;
-  }
-  .rightbar .section {
-    padding: 13px 14px;
-    border-bottom: 1px solid var(--border);
-    gap: 9px;
-  }
-  .rightbar .section:last-child { border-bottom: none; }
-  .section h3 {
-    font-size: 11px;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
     font-weight: 600;
-    letter-spacing: 0.03em;
-    color: var(--muted);
+    color: var(--text);
   }
+  .section-head svg { width: 14px; height: 14px; color: var(--muted); }
+  .tile-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .opt-tile {
+    background: var(--panel-elev);
+    border: 1.5px solid transparent;
+    border-radius: 10px;
+    padding: 7px 6px 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 500;
+    transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .opt-tile svg { width: 32px; height: 24px; opacity: 0.85; transition: opacity 0.14s; }
+  .opt-tile:hover { background: var(--surface-hover); color: #fff; }
+  .opt-tile.active {
+    border-color: #f0e6d6;
+    background: #352f2a;
+    color: var(--text);
+    font-weight: 600;
+  }
+  .opt-tile.active svg { opacity: 1; }
 
-  /* Controls */
+  /* Pill Toggle Switches (official MakerLab green switch!) */
+  .toggle-card {
+    background: var(--panel-elev);
+    border-radius: 10px;
+    padding: 2px 12px;
+    display: flex;
+    flex-direction: column;
+  }
+  .toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    padding: 7px 0;
+  }
+  .toggle + .toggle { border-top: 1px solid rgba(255,255,255,0.06); }
+  .toggle input[type="checkbox"] {
+    -webkit-appearance: none;
+    appearance: none;
+    position: relative;
+    width: 36px;
+    height: 20px;
+    border-radius: 99px;
+    background: #4a4d53;
+    cursor: pointer;
+    transition: background 0.16s ease;
+    flex-shrink: 0;
+  }
+  .toggle input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.35);
+    transition: transform 0.16s ease;
+  }
+  .toggle input[type="checkbox"]:checked { background: var(--accent); }
+  .toggle input[type="checkbox"]:checked::after { transform: translateX(16px); }
+
+  /* Sliders (Make My Vase green track + numeric badge box!) */
   .field { display: flex; flex-direction: column; gap: 5px; }
   .field-row {
     display: flex;
@@ -165,335 +417,104 @@
     color: var(--text-dim);
   }
   .field-row .val {
-    color: var(--text);
-    font-weight: 500;
+    color: #fff;
+    font-weight: 600;
+    background: var(--panel-input);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 7px;
     font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
     font-variant-numeric: tabular-nums;
-    font-size: 11.5px;
+    font-size: 11px;
+    min-width: 44px;
+    text-align: center;
   }
   input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
     width: 100%;
-    height: 16px;
+    height: 18px;
     background: transparent;
     cursor: pointer;
   }
   input[type="range"]::-webkit-slider-runnable-track {
-    height: 3px;
-    background: #30343d;
-    border-radius: 2px;
+    height: 4px;
+    background: #474a50;
+    border-radius: 99px;
   }
   input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 12px;
-    height: 12px;
-    margin-top: -4.5px;
+    width: 15px;
+    height: 15px;
+    margin-top: -5.5px;
     border-radius: 50%;
-    background: #e9ebef;
-    border: 1.5px solid #191b1f;
-    box-shadow: 0 1px 2px rgba(0,0,0,0.45);
-    transition: transform 0.1s, background 0.1s;
+    background: var(--accent);
+    border: 2px solid #fff;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.45);
+    transition: transform 0.1s;
   }
-  input[type="range"]:hover::-webkit-slider-thumb { background: #fff; transform: scale(1.1); }
+  input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.12); }
   input[type="range"]::-moz-range-track {
-    height: 3px;
-    background: #30343d;
-    border-radius: 2px;
+    height: 4px;
+    background: #474a50;
+    border-radius: 99px;
   }
   input[type="range"]::-moz-range-thumb {
-    width: 12px;
-    height: 12px;
+    width: 15px;
+    height: 15px;
     border-radius: 50%;
-    background: #e9ebef;
-    border: 1.5px solid #191b1f;
+    background: var(--accent);
+    border: 2px solid #fff;
   }
   select, input[type="number"] {
-    background: var(--bg);
+    background: var(--panel-input);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 5px;
+    border-radius: 8px;
     padding: 6px 8px;
     font-size: 12px;
     width: 100%;
     outline: none;
-    transition: border-color 0.12s;
-  }
-  select:hover, select:focus { border-color: var(--border-strong); }
-
-  .toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 12px;
-    color: var(--text-dim);
-    cursor: pointer;
-    padding: 2px 0;
-  }
-  .toggle:hover { color: var(--text); }
-  .toggle input[type="checkbox"], .export-opt input[type="checkbox"] {
-    accent-color: var(--accent);
-    width: 14px;
-    height: 14px;
-    cursor: pointer;
   }
 
-  .density-pills {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    padding: 2px;
-    gap: 2px;
-  }
-  .density-pill {
-    background: transparent;
-    color: var(--muted);
-    border: none;
-    border-radius: 3px;
-    padding: 4px 4px;
-    font-size: 11.5px;
-    font-weight: 500;
-    cursor: pointer;
-    text-align: center;
-    transition: background 0.12s, color 0.12s;
-  }
-  .density-pill:hover { color: var(--text); }
-  .density-pill.active { background: var(--surface-hover); color: #fff; font-weight: 600; }
-
-  .basic-hint {
-    font-size: 11px;
-    color: var(--muted);
-    line-height: 1.45;
-  }
-
-  /* Collapsible advanced accordion */
+  /* Collapsible fine-tune accordion */
   details.adv-box {
-    border-top: 1px solid var(--border);
-    border-bottom: 1px solid var(--border);
+    background: var(--panel-elev);
+    border-radius: 10px;
+    padding: 0 12px;
   }
   details.adv-box > summary {
     list-style: none;
     cursor: pointer;
-    padding: 9px 2px;
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--muted);
+    padding: 8px 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
     display: flex;
     justify-content: space-between;
     align-items: center;
     user-select: none;
-    transition: color 0.12s;
+    outline: none;
   }
+  details.adv-box > summary:focus-visible { color: var(--accent-hi); }
   details.adv-box > summary::-webkit-details-marker { display: none; }
-  details.adv-box > summary:hover { color: var(--text); }
-  details.adv-box[open] > summary { color: var(--text); }
-  details.adv-box > summary .adv-arrow { font-size: 11px; color: var(--muted); transition: transform 0.15s; }
+  details.adv-box > summary:hover { color: #fff; }
+  details.adv-box[open] > summary { color: #fff; border-bottom: 1px solid rgba(255,255,255,0.06); }
+  details.adv-box > summary .adv-arrow { font-size: 12px; color: var(--muted); transition: transform 0.15s; }
   details.adv-box[open] > summary .adv-arrow { transform: rotate(90deg); }
-  .adv-body { padding: 4px 0 12px; display: flex; flex-direction: column; gap: 10px; }
+  .adv-body { padding: 8px 0 10px; display: flex; flex-direction: column; gap: 8px; }
 
-  /* Buttons */
-  .btn-primary {
-    background: var(--surface);
-    color: var(--text);
-    border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    padding: 8px 12px;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    width: 100%;
-    transition: background 0.12s, border-color 0.12s;
-  }
-  .btn-primary:hover { background: var(--surface-hover); border-color: #525866; color: #fff; }
-  .btn-export-3mf {
-    background: var(--accent);
-    color: #fff;
-    border: none;
-    border-radius: 6px;
-    padding: 9px 12px;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-    width: 100%;
-    white-space: nowrap;
-    transition: background 0.12s;
-  }
-  .btn-export-3mf:hover { background: var(--accent-hover); }
-  .btn-export-stl {
-    background: var(--surface);
-    color: var(--text-dim);
+  /* Compact Info Grid inside floating card */
+  .info-card {
+    background: var(--panel-input);
     border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 7px 10px;
-    font-size: 11.5px;
-    font-weight: 500;
-    cursor: pointer;
-    width: 100%;
-    transition: background 0.12s, border-color 0.12s, color 0.12s;
-  }
-  .btn-export-stl:hover { background: var(--surface-hover); border-color: var(--border-strong); color: #fff; }
-  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-
-  /* Viewport */
-  .viewport-wrap {
-    position: relative;
-    min-width: 380px;
-    min-height: 460px;
-    background: radial-gradient(circle at 50% 42%, #23252a 0%, #16171a 100%);
-    overflow: hidden;
-  }
-  #glCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
-  #glCanvas:active { cursor: grabbing; }
-
-  .hud-top {
-    position: absolute;
-    top: 10px;
-    left: 10px;
-    right: 10px;
+    border-radius: 10px;
+    padding: 8px 11px;
     display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 6px;
-    align-items: center;
-    pointer-events: none;
-  }
-  .hud-left, .hud-right { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .stage-group {
-    display: inline-flex;
-    background: rgba(25, 27, 31, 0.86);
-    backdrop-filter: blur(8px);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 2px;
-    gap: 1px;
-    pointer-events: auto;
-  }
-  .stage-btn {
-    background: transparent;
-    border: none;
-    color: var(--muted);
-    padding: 4px 10px;
-    border-radius: 4px;
-    font-size: 11.5px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: background 0.12s, color 0.12s;
-    white-space: nowrap;
-  }
-  .stage-btn:hover { color: var(--text); }
-  .stage-btn.active { background: var(--surface-hover); color: #fff; font-weight: 600; }
-  .stage-btn.active.hot { background: var(--accent); color: #fff; }
-  .pill-btn {
-    background: rgba(25, 27, 31, 0.86);
-    backdrop-filter: blur(8px);
-    border: 1px solid var(--border);
-    padding: 5px 9px;
-    border-radius: 6px;
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--text-dim);
-    pointer-events: auto;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background 0.12s, border-color 0.12s, color 0.12s;
-  }
-  .pill-btn:hover { border-color: var(--border-strong); color: #fff; }
-  .pill-btn.active { background: var(--surface-hover); border-color: var(--border-strong); color: #fff; }
-
-  /* Floating inspector panels (heat / jig) */
-  .heat-panel {
-    position: absolute;
-    bottom: 52px;
-    right: 10px;
-    width: 224px;
-    background: rgba(25, 27, 31, 0.92);
-    backdrop-filter: blur(10px);
-    border: 1px solid var(--border-strong);
-    border-radius: 7px;
-    padding: 11px 12px;
-    display: none;
     flex-direction: column;
-    gap: 8px;
-    font-size: 11px;
-    z-index: 5;
+    gap: 2px;
   }
-  .heat-panel.show { display: flex; }
-  .heat-panel h4 { font-size: 11.5px; font-weight: 600; color: var(--text); }
-
-  /* Camera bar & legend */
-  .cam-bar {
-    position: absolute;
-    bottom: 10px;
-    right: 10px;
-    z-index: 4;
-    display: inline-flex;
-    gap: 1px;
-    padding: 2px;
-    background: rgba(25, 27, 31, 0.86);
-    backdrop-filter: blur(8px);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-  }
-  .cam-btn {
-    background: transparent;
-    border: none;
-    color: var(--muted);
-    padding: 4px 8px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: background 0.12s, color 0.12s;
-    white-space: nowrap;
-  }
-  .cam-btn:hover { background: var(--surface-hover); color: #fff; }
-  .cam-btn.accent { color: var(--text); }
-
-  .legend {
-    position: absolute;
-    bottom: 10px;
-    left: 10px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 5px 10px;
-    max-width: calc(100% - 270px);
-    background: rgba(25, 27, 31, 0.82);
-    backdrop-filter: blur(8px);
-    border: 1px solid var(--border);
-    padding: 5px 10px;
-    border-radius: 6px;
-    font-size: 10.5px;
-    color: var(--text-dim);
-  }
-  .legend-sep { width: 1px; height: 10px; background: var(--border-strong); margin: 0 2px; }
-  .plate-chip { font-size: 10.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
-  .plate-line { width: 10px; height: 2px; display: inline-block; border-radius: 1px; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; vertical-align: middle; }
-
-  /* Right panel data tables */
-  .printer-row { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--text-dim); }
-  .export-opt {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 11.5px;
-    color: var(--text-dim);
-    cursor: pointer;
-    padding: 2px 0;
-  }
-  .export-opt:hover { color: var(--text); }
-  .note-line {
-    font-size: 11px;
-    line-height: 1.45;
-    color: var(--muted);
-    padding-top: 2px;
-  }
-  .note-line.warn { color: var(--warn); }
-
   .kv-table { display: flex; flex-direction: column; }
   .slicer-kv {
     display: flex;
@@ -501,87 +522,214 @@
     align-items: baseline;
     gap: 8px;
     font-size: 11.5px;
-    padding: 4px 0;
-    border-bottom: 1px solid rgba(44, 48, 55, 0.7);
+    padding: 3.5px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.055);
     color: var(--muted);
   }
   .slicer-kv:last-child { border-bottom: none; }
   .slicer-kv strong {
     color: var(--text);
-    font-weight: 500;
+    font-weight: 600;
     font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
     font-variant-numeric: tabular-nums;
     font-size: 11px;
     text-align: right;
   }
-
-  .plate-badge {
-    font-size: 10.5px;
-    font-weight: 500;
-    font-family: ui-monospace, Consolas, monospace;
-    color: var(--text);
-  }
   .plate-badge.mini { color: var(--ok); }
   .plate-badge.std { color: var(--text); }
   .plate-badge.large { color: var(--warn); }
-
-  .status-line {
-    font-size: 11px;
-    line-height: 1.45;
-    color: var(--ok);
-    padding-top: 2px;
-  }
+  .status-line { font-size: 11px; line-height: 1.45; color: var(--ok); padding-top: 4px; }
   .status-line.warn { color: var(--warn); }
 
-  /* Slicer inspector */
-  .slice-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-  .slice-tools { display: inline-flex; gap: 4px; }
-  .mini-btn {
-    background: var(--bg);
-    color: var(--muted);
+  /* Export Buttons inside footer */
+  .btn-export-3mf {
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: 9px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    width: 100%;
+    white-space: nowrap;
+    transition: background 0.14s, transform 0.08s;
+  }
+  .btn-export-3mf:hover { background: var(--accent-hover); }
+  .btn-export-3mf:active { transform: translateY(1px); }
+  .btn-export-stl {
+    background: var(--surface);
+    color: var(--text-dim);
     border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 2px 7px;
-    font-size: 10.5px;
+    border-radius: 8px;
+    padding: 7px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    width: 100%;
+    white-space: nowrap;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .btn-export-stl:hover { background: var(--surface-hover); border-color: var(--border-strong); color: #fff; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .btn-row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+
+  /* Bottom-centered floating camera bar + legend */
+  .cam-bar {
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 6;
+    display: inline-flex;
+    gap: 2px;
+    padding: 4px;
+    background: rgba(29, 27, 25, 0.90);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.30);
+  }
+  .cam-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 11.5px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: color 0.12s, border-color 0.12s, background 0.12s;
+    transition: background 0.12s, color 0.12s;
   }
-  .mini-btn:hover { border-color: var(--border-strong); color: var(--text); }
-  .mini-btn.active { background: var(--surface-hover); border-color: var(--border-strong); color: #fff; }
-  #sliceCanvas {
-    width: 100%;
-    height: 188px;
-    background: #121316;
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    display: block;
-  }
+  .cam-btn:hover { background: rgba(255,255,255,0.1); color: #fff; }
+  .cam-btn.accent { color: var(--text-dim); }
 
-  details.spec-box > summary {
-    list-style: none;
-    cursor: pointer;
+  .legend {
+    position: absolute;
+    top: 16px;
+    left: 84px;
+    z-index: 5;
     display: flex;
-    justify-content: space-between;
+    flex-wrap: wrap;
     align-items: center;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    color: var(--muted);
-    user-select: none;
+    gap: 4px 10px;
+    max-width: calc(100% - 104px);
+    background: rgba(29, 27, 25, 0.78);
+    backdrop-filter: blur(10px);
+    border: 1px solid var(--border);
+    padding: 5px 11px;
+    border-radius: 99px;
+    font-size: 10.5px;
+    color: var(--text-dim);
   }
-  details.spec-box > summary::-webkit-details-marker { display: none; }
-  details.spec-box > summary:hover { color: var(--text); }
-  details.spec-box > summary .adv-arrow { font-size: 11px; transition: transform 0.15s; }
-  details.spec-box[open] > summary .adv-arrow { transform: rotate(90deg); }
-  details.spec-box[open] > summary { margin-bottom: 6px; }
+  .plate-chip { font-size: 10.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+  .plate-line { width: 10px; height: 2px; display: inline-block; border-radius: 1px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 4px; vertical-align: middle; }
+
+  /* Compact bottom-left floating bar (stays clear of mannequin shoulder!) */
+  .heat-panel {
+    position: absolute;
+    bottom: 58px;
+    left: 16px;
+    width: 316px;
+    background: rgba(29, 27, 25, 0.90);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 9px 12px;
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.32);
+    z-index: 7;
+  }
+  .heat-panel.show { display: flex; }
+  .heat-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .heat-panel h4 { font-size: 11.5px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; }
+  .heat-panel h4::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--gold); display: inline-block; }
+  .heat-sliders {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .heat-panel .field-row { font-size: 10.5px; }
+  .heat-panel .field-row .val { min-width: 38px; padding: 1px 5px; font-size: 10.5px; }
+  .heat-panel input[type="range"] { height: 14px; }
+
+  /* Export Hub Modal list rows */
+  .export-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--panel-input);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 11.5px;
+    color: var(--text-dim);
+  }
+  .export-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .export-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--panel-input);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 11px 13px;
+  }
+  .export-row.primary {
+    border-color: rgba(184, 59, 59, 0.45);
+    background: linear-gradient(90deg, rgba(184, 59, 59, 0.10), rgba(24, 22, 20, 0.96));
+  }
+  .export-row-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .export-row-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .export-step-num {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--gold);
+    color: #1c1814;
+    font-size: 10.5px;
+    font-weight: 800;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .export-row-desc { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .export-row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .export-row-actions .btn-export-3mf,
+  .export-row-actions .btn-export-stl {
+    width: auto;
+    padding: 7px 13px;
+    font-size: 11.5px;
+  }
 
   /* Modal */
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 9, 11, 0.76);
+    background: rgba(12, 13, 15, 0.72);
     backdrop-filter: blur(4px);
     display: none;
     align-items: center;
@@ -593,13 +741,13 @@
   .modal-card {
     background: var(--panel);
     border: 1px solid var(--border-strong);
-    border-radius: 10px;
-    max-width: 640px;
+    border-radius: 14px;
+    max-width: 620px;
     width: 100%;
     max-height: 85vh;
     overflow-y: auto;
     padding: 20px 22px;
-    box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.52);
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -611,46 +759,47 @@
     border-bottom: 1px solid var(--border);
     padding-bottom: 10px;
   }
-  .modal-head h2 { font-size: 14.5px; font-weight: 600; color: #fff; }
+  .modal-head h2 { font-size: 15px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 8px; }
+  .modal-head h2::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 0 3px rgba(201, 156, 82, 0.20); display: inline-block; }
   .modal-close {
     background: var(--surface);
-    color: var(--text-dim);
+    color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 5px;
-    padding: 4px 10px;
+    border-radius: 8px;
+    padding: 5px 12px;
     font-size: 11.5px;
     cursor: pointer;
   }
-  .modal-close:hover { color: #fff; border-color: var(--border-strong); }
+  .modal-close:hover { background: var(--surface-hover); }
   .guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .guide-box {
-    background: var(--bg);
+    background: var(--panel-input);
     border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 11px 12px;
+    border-radius: 10px;
+    padding: 12px;
     font-size: 12px;
     line-height: 1.6;
     color: var(--text-dim);
   }
-  .guide-box h4 { color: var(--text); font-size: 12px; font-weight: 600; margin-bottom: 5px; }
+  .guide-box h4 { color: #fff; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; }
   .step-list { display: flex; flex-direction: column; gap: 7px; }
   .step-item {
-    background: var(--bg);
+    background: var(--panel-input);
     border: 1px solid var(--border);
-    border-left: 2px solid var(--accent);
-    border-radius: 5px;
+    border-left: 3px solid var(--accent);
+    border-radius: 8px;
     padding: 8px 12px;
     font-size: 12px;
     line-height: 1.55;
     color: var(--text-dim);
   }
-  .step-item strong { color: var(--text); font-weight: 600; }
+  .step-item strong { color: #fff; font-weight: 600; }
 
   /* Loading / Error / Toast */
   .loading-overlay {
     position: absolute;
     inset: 0;
-    background: rgba(19, 20, 22, 0.62);
+    background: rgba(38, 40, 44, 0.56);
     backdrop-filter: blur(3px);
     display: none;
     align-items: center;
@@ -663,33 +812,33 @@
     width: min(320px, 90%);
     background: var(--panel);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
-    padding: 14px 16px;
-    box-shadow: 0 16px 40px rgba(0,0,0,0.45);
+    border-radius: 12px;
+    padding: 15px 16px;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.42);
     display: flex;
     flex-direction: column;
     gap: 9px;
   }
-  .loading-head { display: flex; align-items: center; gap: 9px; font-size: 12.5px; font-weight: 500; color: var(--text); }
+  .loading-head { display: flex; align-items: center; gap: 9px; font-size: 12.5px; font-weight: 600; color: #fff; }
   .spinner {
-    width: 14px;
-    height: 14px;
-    border: 2px solid var(--border-strong);
-    border-top-color: var(--text);
+    width: 15px;
+    height: 15px;
+    border: 2px solid rgba(255,255,255,0.2);
+    border-top-color: var(--accent);
     border-radius: 50%;
     animation: spin 0.75s linear infinite;
     flex-shrink: 0;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .loading-bar-track { width: 100%; height: 4px; background: var(--bg); border-radius: 2px; overflow: hidden; }
-  .loading-bar-fill { height: 100%; width: 35%; background: var(--text-dim); border-radius: 2px; transition: width 0.25s ease; }
+  .loading-bar-track { width: 100%; height: 4px; background: var(--panel-input); border-radius: 99px; overflow: hidden; }
+  .loading-bar-fill { height: 100%; width: 35%; background: var(--accent); border-radius: 99px; transition: width 0.25s ease; }
   .loading-bar-fill.indeterminate { width: 40% !important; animation: slideBar 1.2s ease-in-out infinite; }
   @keyframes slideBar { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
   .loading-meta { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); font-family: ui-monospace, monospace; }
 
   .error-banner {
     position: absolute;
-    top: 52px;
+    top: 56px;
     left: 50%;
     transform: translateX(-50%);
     z-index: 25;
@@ -697,46 +846,30 @@
     display: none;
     flex-direction: column;
     gap: 7px;
-    background: #231919;
-    border: 1px solid #6b3332;
-    color: #f0cfce;
-    border-radius: 7px;
-    padding: 11px 13px;
+    background: #2b1d1d;
+    border: 1px solid #7c3837;
+    color: #f3d2d1;
+    border-radius: 10px;
+    padding: 12px 14px;
     box-shadow: 0 12px 30px rgba(0,0,0,0.45);
   }
   .error-banner.show { display: flex; }
   .error-banner-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; }
   .error-banner-msg { font-size: 11.5px; line-height: 1.45; color: #e2bdbb; word-break: break-word; }
   .error-banner-actions { display: flex; gap: 6px; justify-content: flex-end; }
-  .error-retry-btn {
-    background: var(--surface);
-    color: #fff;
-    border: 1px solid var(--border-strong);
-    border-radius: 5px;
-    padding: 4px 10px;
-    font-size: 11.5px;
-    cursor: pointer;
-  }
-  .error-close-btn {
-    background: transparent;
-    color: #d9a8a6;
-    border: 1px solid #593231;
-    border-radius: 5px;
-    padding: 3px 8px;
-    font-size: 11px;
-    cursor: pointer;
-  }
+  .error-retry-btn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 4px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+  .error-close-btn { background: transparent; color: #d9a8a6; border: 1px solid #6b3433; border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
 
   .toast {
     position: fixed;
-    bottom: 20px;
+    bottom: 24px;
     left: 50%;
     transform: translateX(-50%) translateY(10px);
-    background: var(--surface);
-    color: var(--text);
+    background: #1f2023;
+    color: #fff;
     border: 1px solid var(--border-strong);
-    padding: 7px 14px;
-    border-radius: 6px;
+    padding: 8px 16px;
+    border-radius: 99px;
     font-size: 12px;
     font-weight: 500;
     box-shadow: 0 10px 28px rgba(0,0,0,0.45);
@@ -748,105 +881,109 @@
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-  @media (max-width: 1120px) {
+  @media (max-width: 980px) {
     body { height: auto; overflow-y: auto; }
-    header { height: auto; flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
-    .brand-sub { display: none; }
-    .main { display: grid; grid-template-columns: 1fr 1fr; }
-    .viewport-wrap { order: -1; grid-column: 1 / -1; width: 100%; min-width: 320px; height: 56vh; min-height: 440px; }
-    .sidebar, .rightbar { border: none; border-top: 1px solid var(--border); overflow: visible; }
-    .sidebar { border-right: 1px solid var(--border); }
+    header { height: auto; flex-wrap: wrap; padding: 8px 12px; }
+    .brand-sub, .header-divider { display: none; }
+    .main { display: flex; flex-direction: column; overflow: visible; }
+    .viewport-wrap { position: relative; right: 0; width: 100%; height: 56vh; min-height: 420px; }
+    .param-panel { position: relative; inset: auto; width: calc(100% - 20px); margin: 10px auto 16px; }
+    .left-docks { top: 10px; left: 10px; }
+    .legend { left: 72px; top: 10px; }
+    .heat-panel { left: 10px; bottom: 52px; width: calc(100% - 20px); max-width: 320px; }
   }
-  @media (max-width: 720px) {
-    .main { display: flex; flex-direction: column; }
-    .viewport-wrap { width: 100%; min-width: 320px; height: 52vh; min-height: 420px; }
-    .sidebar { border-right: none; }
+  @media (max-width: 640px) {
     .guide-grid { grid-template-columns: 1fr; }
-    .cam-bar { bottom: 38px; right: 8px; }
-    .heat-panel { bottom: 74px; right: 8px; }
-    .legend {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      white-space: nowrap;
-      max-width: none;
-      left: 8px;
-      right: 8px;
-      bottom: 8px;
-    }
-    .legend::-webkit-scrollbar { display: none; }
-    .legend > span { flex: 0 0 auto; }
+    .legend { display: none; }
+    .header-select { min-width: 130px; font-size: 11.5px; }
   }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="2" y="2" width="20" height="20" rx="5" stroke="#525866" stroke-width="1.5"/>
-      <path d="M6.5 8.5h11M6.5 12h11M6.5 15.5h7" stroke="#e9ebef" stroke-width="1.8" stroke-linecap="round"/>
-      <circle cx="16.5" cy="15.5" r="1.4" fill="#c84b31"/>
+    <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+      <rect width="28" height="28" rx="8" fill="#b83b3b"/>
+      <path d="M7.5 11.5c2.6 0 4.6 1.8 6.5 1.8s3.9-1.8 6.5-1.8c0 6.8-2.9 10.7-6.5 10.7s-6.5-3.9-6.5-10.7z" fill="#f6f2ec"/>
+      <path d="M9.6 11.6c1.5-1.3 3.1-1.3 4.4 0 1.3-1.3 2.9-1.3 4.4 0" stroke="#b83b3b" stroke-width="1.4" stroke-linecap="round"/>
     </svg>
     <span>圣诞胡须生成器</span>
-    <span class="brand-sub">桥接细丝 · 免支撑 3D 打印</span>
+    <span class="brand-sub">免支撑 3D 打印</span>
   </div>
   <div class="header-right">
-    <div class="presets">
-      <button class="preset-btn active" data-preset="santa_classic" onclick="applyPreset('santa_classic', this)">经典成人</button>
-      <button class="preset-btn" data-preset="santa_deluxe" onclick="applyPreset('santa_deluxe', this)">超长蓬松</button>
-      <button class="preset-btn" data-preset="santa_kids" onclick="applyPreset('santa_kids', this)">儿童款</button>
-    </div>
-    <button class="share-btn" id="shareConfigBtn" onclick="shareConfig()" title="复制当前参数链接">分享参数</button>
+    <select id="printerProfile" class="header-select" onchange="onExportOptionsChange()" title="选择目标打印机切片配置">
+      <option value="elegoo_cc" selected>Elegoo CC / CC2 (256mm)</option>
+      <option value="a1_mini">Bambu A1 mini (180mm)</option>
+    </select>
+    <div class="header-divider"></div>
+    <button class="header-ghost-btn" id="openGuideBtn" onclick="toggleGuideModal(true)">佩戴指南</button>
+    <button class="header-ghost-btn" id="shareConfigBtn" onclick="shareConfig()" title="复制当前参数链接">分享</button>
+    <button class="header-export-btn" id="headerExportBtn" onclick="toggleExportModal(true)">导出</button>
   </div>
 </header>
 
 <div class="main">
-  <!-- LEFT CONTROLS -->
-  <aside class="sidebar">
-    <div id="controlsContainer" style="display:flex;flex-direction:column;gap:12px;"></div>
-  </aside>
-
-  <!-- CENTER 3D VIEWPORT -->
+  <!-- FULL-BLEED 3D STUDIO VIEWPORT -->
   <main class="viewport-wrap">
     <canvas id="glCanvas"></canvas>
-    <div class="hud-top">
-      <div class="hud-left">
-        <div class="stage-group" id="stageGroup">
-          <button class="stage-btn active" id="stg-print" onclick="setViewStage('print')">打印态</button>
-          <button class="stage-btn" id="stg-cut" onclick="setViewStage('cut')">剪墙态</button>
-          <button class="stage-btn" id="stg-styled" onclick="setViewStage('styled')">定型效果</button>
-          <button class="stage-btn" id="stg-jig" onclick="setViewStage('jig')">定型治具</button>
-        </div>
+
+    <!-- Left Floating Vertical Pill Tool Docks (MakerLab Make My Vase style!) -->
+    <div class="left-docks">
+      <div class="dock-group" id="stageGroup">
+        <button class="dock-btn active" id="stg-print" onclick="setViewStage('print')" title="打印态（含 0.46mm 三片式易拆牺牲墙）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="8" rx="2"/><path d="M6 17v4h12v-4"/></svg>
+          <span>打印态</span>
+        </button>
+        <button class="dock-btn" id="stg-cut" onclick="setViewStage('cut')" title="剪墙态（拆掉牺牲墙后）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          <span>剪墙态</span>
+        </button>
+        <button class="dock-btn" id="stg-styled" onclick="setViewStage('styled')" title="定型效果（戴在参考头模上的样子）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a7 7 0 0 0-7 7c0 4 3 9 7 11 4-2 7-7 7-11a7 7 0 0 0-7-7z"/><circle cx="9.5" cy="10" r="0.8" fill="currentColor"/><circle cx="14.5" cy="10" r="0.8" fill="currentColor"/></svg>
+          <span>定型效果</span>
+        </button>
+        <button class="dock-btn" id="stg-jig" onclick="setViewStage('jig')" title="定型治具（分流塞 + 顺毛梳 + 卷毛棒）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+          <span>定型治具</span>
+        </button>
       </div>
-      <div class="hud-right">
-        <button class="pill-btn" id="toggleHeadBtn" onclick="toggleMannequinHead()">参考头模</button>
-        <button class="pill-btn active" id="toggleGridBtn" onclick="toggleBedGrid()" title="显示或隐藏底部热床参考网格">热床网格</button>
-        <button class="pill-btn" id="openGuideBtn" onclick="toggleGuideModal(true)">佩戴指南</button>
+      <div class="dock-group">
+        <button class="dock-btn" id="toggleHeadBtn" onclick="toggleMannequinHead()" title="显示或隐藏参考头模与圣诞帽">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+          <span>头模</span>
+        </button>
+        <button class="dock-btn active subtle" id="toggleGridBtn" onclick="toggleBedGrid()" title="显示或隐藏底部热床参考网格">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
+          <span>热床</span>
+        </button>
       </div>
     </div>
+
+    <div class="legend" id="legendBar"></div>
 
     <div class="heat-panel" id="heatPanel">
-      <h4>热水定型模拟</h4>
-      <div class="field">
-        <div class="field-row"><span>垂坠度</span><span class="val" id="droopVal">1.00</span></div>
-        <input type="range" id="droopSlider" min="0.2" max="1.3" step="0.05" value="1.00" oninput="onHeatTune()" />
+      <div class="heat-panel-head">
+        <h4>热水定型模拟</h4>
+        <a href="javascript:void(0)" onclick="toggleGuideModal(true)" style="color:var(--accent-hi);text-decoration:none;font-size:10.5px;">70°C 步骤</a>
       </div>
-      <div class="field">
-        <div class="field-row"><span>卷曲蓬松度</span><span class="val" id="curlVal">0.65</span></div>
-        <input type="range" id="curlSlider" min="0.0" max="1.2" step="0.05" value="0.65" oninput="onHeatTune()" />
-      </div>
-      <div style="font-size:11px;color:var(--muted);line-height:1.45;border-top:1px solid var(--border);padding-top:6px;">
-        70°C 热水浸 3 秒后配合分流塞与顺毛梳定型。
-        <a href="javascript:void(0)" onclick="toggleGuideModal(true)" style="color:var(--text-dim);text-decoration:underline;margin-left:2px;">步骤说明</a>
+      <div class="heat-sliders">
+        <div class="field">
+          <div class="field-row"><span>垂坠度</span><span class="val" id="droopVal">1.00</span></div>
+          <input type="range" id="droopSlider" min="0.2" max="1.3" step="0.05" value="1.00" oninput="onHeatTune()" />
+        </div>
+        <div class="field">
+          <div class="field-row"><span>卷曲度</span><span class="val" id="curlVal">0.65</span></div>
+          <input type="range" id="curlSlider" min="0.0" max="1.2" step="0.05" value="0.65" oninput="onHeatTune()" />
+        </div>
       </div>
     </div>
 
-    <div class="heat-panel" id="jigPanel" style="width:262px;">
+    <div class="heat-panel" id="jigPanel" style="width:258px;">
       <h4>配套定型治具</h4>
       <div style="font-size:11px;color:var(--text-dim);line-height:1.55;display:flex;flex-direction:column;gap:5px;">
-        <div><i class="dot" style="background:#e08241"></i><b style="color:var(--text)">分流塞</b> — 内侧卡入嘴洞，挡嘴并分出八字胡。</div>
-        <div><i class="dot" style="background:#5ea1d4"></i><b style="color:var(--text)">宽齿梳</b> — 热水软化后贴弧顺梳 2 次。</div>
-        <div><i class="dot" style="background:#9a82c9"></i><b style="color:var(--text)">卷毛棒</b> — 发尾绕棒过冷水 5 秒定卷。</div>
+        <div><i class="dot" style="background:#e08241"></i><b style="color:#fff">分流塞</b> — 内侧卡入嘴洞，挡嘴并分出八字胡。</div>
+        <div><i class="dot" style="background:#5ea1d4"></i><b style="color:#fff">宽齿梳</b> — 热水软化后贴弧顺梳 2 次。</div>
+        <div><i class="dot" style="background:#9a82c9"></i><b style="color:#fff">卷毛棒</b> — 发尾绕棒过冷水 5 秒定卷。</div>
       </div>
       <button class="btn-export-stl" onclick="toggleGuideModal(true)" style="padding:5px 8px;font-size:11px;">查看使用步骤</button>
     </div>
@@ -858,8 +995,6 @@
       <button class="cam-btn" onclick="setCameraPreset('top')">俯视</button>
       <button class="cam-btn" onclick="setCameraPreset('reset')">重置</button>
     </div>
-
-    <div class="legend" id="legendBar"></div>
 
     <div class="error-banner" id="errorBanner" role="alert">
       <div class="error-banner-head">
@@ -889,33 +1024,92 @@
     </div>
   </main>
 
-  <!-- RIGHT INSPECTOR & EXPORT -->
-  <aside class="rightbar">
-    <div class="section">
-      <h3>导出</h3>
-      <label class="printer-row">
-        <span>打印机</span>
-        <select id="printerProfile" onchange="onExportOptionsChange()">
-          <option value="elegoo_cc" selected>Elegoo CC / CC2 (256mm)</option>
-          <option value="a1_mini">Bambu A1 mini (180mm)</option>
-        </select>
-      </label>
-      <button class="btn-export-3mf" id="export3mfBtn" onclick="exportFile('3mf')">导出 .3MF</button>
-      <div class="btn-row">
-        <button class="btn-export-stl" onclick="exportFile('stl')">导出 .STL</button>
-        <button class="btn-export-stl" id="exportJigBtn" onclick="exportJig()">定型治具 .3MF</button>
+  <!-- RIGHT FLOATING PARAMETER & EXPORT CARD (MakerLab Make My Vase style!) -->
+  <aside class="param-panel">
+    <div class="panel-header">
+      <div class="panel-title">胡须定制</div>
+      <div class="presets">
+        <button class="preset-btn active" data-preset="santa_classic" onclick="applyPreset('santa_classic', this)">经典</button>
+        <button class="preset-btn" data-preset="santa_deluxe" onclick="applyPreset('santa_deluxe', this)">超长</button>
+        <button class="preset-btn" data-preset="santa_kids" onclick="applyPreset('santa_kids', this)">儿童</button>
       </div>
-      <button class="btn-export-stl" id="exportHooksBtn" onclick="exportEarHooks()">可打印挂耳钩 .3MF</button>
-      <button class="btn-export-stl" id="exportExtBtn" onclick="exportExtension()" style="display:none;">下巴加长片 .3MF</button>
     </div>
 
-    <div class="section">
-      <h3>信息</h3>
-      <div class="kv-table" id="statGrid"></div>
-      <div id="printEstimateBox"></div>
-      <div id="auditMessages"></div>
+    <div class="panel-scroll">
+      <div id="controlsContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+
+      <div class="info-card">
+        <div class="kv-table" id="statGrid"></div>
+        <div id="printEstimateBox"></div>
+        <div id="auditMessages"></div>
+      </div>
+    </div>
+
+    <div class="panel-footer">
+      <button class="panel-footer-link" onclick="toggleExportModal(true)">
+        <span>导出清单（.3MF / .STL / 挂耳钩 / 治具）</span>
+        <span class="arrow">→</span>
+      </button>
     </div>
   </aside>
+</div>
+
+<!-- UNIFIED EXPORT HUB MODAL -->
+<div class="modal-backdrop" id="exportModal" onclick="if(event.target===this) toggleExportModal(false)">
+  <div class="modal-card" style="max-width:540px;">
+    <div class="modal-head">
+      <h2>导出与打印清单</h2>
+      <button class="modal-close" onclick="toggleExportModal(false)">关闭</button>
+    </div>
+
+    <div class="export-meta-bar" id="exportMetaBar">
+      <span id="exportPrinterSummary">目标机型：Elegoo CC / CC2 (256mm)</span>
+      <strong id="exportBedSummary" style="color:var(--ok);">热床适配</strong>
+    </div>
+
+    <div class="export-list">
+      <div class="export-row primary">
+        <div class="export-row-info">
+          <div class="export-row-title"><span class="export-step-num">1</span>主胡须（含 0.46mm 易拆牺牲墙）</div>
+          <div class="export-row-desc" id="exportMainDesc">推荐下载 .3MF，已内置桥接速度、关闭支撑与单层薄墙参数。</div>
+        </div>
+        <div class="export-row-actions">
+          <button class="btn-export-stl" onclick="exportFile('stl')">.STL</button>
+          <button class="btn-export-3mf" id="export3mfBtn" onclick="exportFile('3mf')">导出 .3MF</button>
+        </div>
+      </div>
+
+      <div class="export-row" id="exportHooksRow">
+        <div class="export-row-info">
+          <div class="export-row-title"><span class="export-step-num">2</span>可打印挂耳钩（一对 L+R）</div>
+          <div class="export-row-desc">平放 Z=0 免支撑打印，约 7 分钟，卡入胡须两侧耳孔即可佩戴。</div>
+        </div>
+        <div class="export-row-actions">
+          <button class="btn-export-stl" id="exportHooksBtn" onclick="exportEarHooks()">下载 .3MF</button>
+        </div>
+      </div>
+
+      <div class="export-row" id="exportJigRow">
+        <div class="export-row-info">
+          <div class="export-row-title"><span class="export-step-num">3</span>配套定型治具（三件套）</div>
+          <div class="export-row-desc">嘴部八字分流塞 + 宽齿顺毛梳 + Ø12mm 卷毛棒，配合 70°C 热水使用。</div>
+        </div>
+        <div class="export-row-actions">
+          <button class="btn-export-stl" id="exportJigBtn" onclick="exportJig()">下载 .3MF</button>
+        </div>
+      </div>
+
+      <div class="export-row" id="exportExtRow" style="display:none;">
+        <div class="export-row-info">
+          <div class="export-row-title"><span class="export-step-num">4</span>下巴加长片（隐形搭接背板）</div>
+          <div class="export-row-desc" id="exportExtDesc">单独打印定型后，紧贴主胡须下巴内壁用纳米胶或胶水固定。</div>
+        </div>
+        <div class="export-row-actions">
+          <button class="btn-export-stl" id="exportExtBtn" onclick="exportExtension()">下载 .3MF</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- WEARING & STYLING GUIDE MODAL -->
@@ -961,7 +1155,7 @@ let customStlBase64 = null;
 let customStlName = "";
 
 const PART_COLORS = {
-  inner_mask: [0.92, 0.93, 0.95],
+  inner_mask: [0.80, 0.83, 0.87],
   base: [0.22, 0.72, 0.35],
   frame: [0.20, 0.60, 0.90],
   subject: [0.96, 0.85, 0.45],
@@ -1221,40 +1415,67 @@ function renderControls() {
   const curLen = detectBeardLength();
   const curDen = detectBeardDensity();
 
-  const sec = document.createElement("div");
-  sec.className = "section";
-  sec.innerHTML = `
-    <h3>快速设置</h3>
-    <div class="field">
-      <div class="field-row"><span>脸型大小</span></div>
-      <div class="density-pills">
-        ${Object.entries(BEARD_FACE_SIZES).map(([k, cfg]) =>
-          `<button type="button" class="density-pill ${curSize === k ? "active" : ""}" onclick="setBeardFaceSize('${k}')">${cfg.label}</button>`
-        ).join("")}
-      </div>
+  const sizeIcons = {
+    kids:  `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 7v4a6 6 0 0 0 12 0V7"/><path d="M14 14l4 3 4-3"/></svg>`,
+    adult: `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6v5a9 9 0 0 0 18 0V6"/><path d="M12 14l6 4 6-4"/></svg>`,
+    large: `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 5v6a12 12 0 0 0 24 0V5"/><path d="M10 14l8 5 8-5"/></svg>`,
+  };
+  const lenIcons = {
+    std:   `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h18l-2 9-7 3-7-3-2-9z"/><path d="M14 10v4M18 10v5M22 10v4"/></svg>`,
+    long:  `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 4h18l-2 13-7 4-7-4-2-13z"/><path d="M14 8v8M18 8v10M22 8v8"/></svg>`,
+    extra: `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 3h18l-1 9-8 3-8-3-1-9z"/><path d="M11 13h14l-1.5 6.5L18 22l-5.5-2.5L11 13z" opacity="0.72"/></svg>`,
+  };
+  const denIcons = {
+    light: `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 5v14M18 5v14M26 5v14"/></svg>`,
+    std:   `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 5v14M13 5v14M18 5v14M23 5v14M28 5v14"/></svg>`,
+    lush:  `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 5v14M10 5v14M14 5v14M18 5v14M22 5v14M26 5v14M30 5v14"/></svg>`,
+  };
+
+  const sec1 = document.createElement("div");
+  sec1.className = "section";
+  sec1.innerHTML = `
+    <div class="section-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg><span>脸型大小</span></div>
+    <div class="tile-grid">
+      ${Object.entries(BEARD_FACE_SIZES).map(([k, cfg]) =>
+        `<button type="button" class="opt-tile ${curSize === k ? "active" : ""}" onclick="setBeardFaceSize('${k}')">${sizeIcons[k] || ""}<span>${cfg.label}</span></button>`
+      ).join("")}
     </div>
-    <div class="field">
-      <div class="field-row"><span>胡子长度</span></div>
-      <div class="density-pills">
-        ${Object.entries(BEARD_LENGTH_LEVELS).map(([k, cfg]) =>
-          `<button type="button" class="density-pill ${curLen === k ? "active" : ""}" onclick="setBeardLength('${k}')">${cfg.label}</button>`
-        ).join("")}
-      </div>
+  `;
+  box.appendChild(sec1);
+
+  const sec2 = document.createElement("div");
+  sec2.className = "section";
+  sec2.innerHTML = `
+    <div class="section-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M7 16l5 5 5-5"/></svg><span>胡子长度</span></div>
+    <div class="tile-grid">
+      ${Object.entries(BEARD_LENGTH_LEVELS).map(([k, cfg]) =>
+        `<button type="button" class="opt-tile ${curLen === k ? "active" : ""}" onclick="setBeardLength('${k}')">${lenIcons[k] || ""}<span>${cfg.label}</span></button>`
+      ).join("")}
     </div>
-    <div class="field">
-      <div class="field-row"><span>浓密程度</span></div>
-      <div class="density-pills">
-        ${Object.entries(BEARD_DENSITY_LEVELS).map(([k, cfg]) =>
-          `<button type="button" class="density-pill ${curDen === k ? "active" : ""}" onclick="setBeardDensity('${k}')">${cfg.label}</button>`
-        ).join("")}
-      </div>
+  `;
+  box.appendChild(sec2);
+
+  const sec3 = document.createElement("div");
+  sec3.className = "section";
+  sec3.innerHTML = `
+    <div class="section-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>浓密程度</span></div>
+    <div class="tile-grid">
+      ${Object.entries(BEARD_DENSITY_LEVELS).map(([k, cfg]) =>
+        `<button type="button" class="opt-tile ${curDen === k ? "active" : ""}" onclick="setBeardDensity('${k}')">${denIcons[k] || ""}<span>${cfg.label}</span></button>`
+      ).join("")}
     </div>
+  `;
+  box.appendChild(sec3);
+
+  const togCard = document.createElement("div");
+  togCard.className = "toggle-card";
+  togCard.innerHTML = `
     <label class="toggle"><span>留出嘴洞</span><input type="checkbox" ${p.mouth_enabled ? "checked" : ""} onchange="paramValues.santa_beard.mouth_enabled=this.checked;generateNow();" /></label>
     <label class="toggle"><span>加挂耳绳孔</span><input type="checkbox" ${p.strap_holes ? "checked" : ""} onchange="paramValues.santa_beard.strap_holes=this.checked;generateNow();" /></label>
   `;
-  box.appendChild(sec);
+  box.appendChild(togCard);
 
-  // Tiny optional size fine-tune (only 2-3 plain sliders, zero jargon!)
+  // Collapsible fine-tune sliders (MakerLab green tracks!)
   const det = document.createElement("details");
   det.className = "adv-box";
   if (fineTuneOpen) det.open = true;
@@ -1647,6 +1868,43 @@ function toggleGuideModal(show) {
   document.getElementById("guideModal").classList.toggle("show", !!show);
 }
 
+function toggleExportModal(show) {
+  const el = document.getElementById("exportModal");
+  if (!el) return;
+  if (show) syncExportModalSummary();
+  el.classList.toggle("show", !!show);
+}
+
+function syncExportModalSummary() {
+  const sel = document.getElementById("printerProfile");
+  const printerLabel = sel && sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : "Elegoo CC / CC2 (256mm)";
+  const pSum = document.getElementById("exportPrinterSummary");
+  if (pSum) pSum.textContent = `目标机型：${printerLabel}`;
+  const bSum = document.getElementById("exportBedSummary");
+  if (bSum && currentStats) {
+    const pe = currentStats.print_estimate;
+    const sz = currentStats.bbox_mm || [0, 0, 0];
+    const maxXY = Math.max(Number(sz[0]) || 0, Number(sz[1]) || 0);
+    const { printer } = getExportOptions();
+    const fitText = (pe && pe.plate_fit) ? String(pe.plate_fit) : (maxXY <= 176 ? "A1 mini (180mm)" : "256mm");
+    if (printer === "a1_mini" && maxXY > 176) {
+      bSum.textContent = `超出 A1 mini（${maxXY.toFixed(1)} mm）`;
+      bSum.style.color = "var(--warn)";
+    } else if (maxXY > 246) {
+      bSum.textContent = `接近边缘（${maxXY.toFixed(1)} mm）`;
+      bSum.style.color = "var(--warn)";
+    } else {
+      bSum.textContent = `热床适配 · ${fitText}`;
+      bSum.style.color = "var(--ok)";
+    }
+    const mDesc = document.getElementById("exportMainDesc");
+    if (mDesc && pe) {
+      const wt = Math.round(Number(pe.weight_g || 0));
+      mDesc.textContent = `约 ${wt} g · ${formatPrintDuration(pe.estimated_minutes)} · 推荐 .3MF（已内置桥接与零支撑配置）`;
+    }
+  }
+}
+
 async function ensureJigLoaded() {
   if (!currentToken || jigLoadedForToken === currentToken) return;
   const jigParts = ["parting_plug", "beard_comb", "curl_rod"];
@@ -1696,9 +1954,9 @@ async function setViewStage(stage) {
     frameCameraForHead(false);
   }
   const headBtn = document.getElementById("toggleHeadBtn");
-  if (headBtn) headBtn.style.display = (stage === "jig" || !hasHeadPreview) ? "none" : "inline-block";
+  if (headBtn) headBtn.style.display = (stage === "jig" || !hasHeadPreview) ? "none" : "flex";
   const gridBtn = document.getElementById("toggleGridBtn");
-  if (gridBtn) gridBtn.style.display = (stage === "styled") ? "none" : "inline-block";
+  if (gridBtn) gridBtn.style.display = (stage === "styled") ? "none" : "flex";
   document.getElementById("heatPanel").classList.toggle("show", stage === "styled" && hasStyledPreview);
   document.getElementById("jigPanel").classList.toggle("show", stage === "jig");
   renderLegend();
@@ -1838,7 +2096,7 @@ function renderGL() {
     glCanvas.width = Math.floor(w * dpr); glCanvas.height = Math.floor(h * dpr);
   }
   gl.viewport(0, 0, glCanvas.width, glCanvas.height);
-  gl.clearColor(0.095, 0.100, 0.112, 1.0);
+  gl.clearColor(0.210, 0.195, 0.180, 1.0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
   gl.depthMask(true);
@@ -2342,6 +2600,7 @@ function onExportOptionsChange() {
     renderPrintEstimateCard(currentStats, currentPartCount);
     renderSlicerSpecs(currentStats.slicer_profile);
   }
+  syncExportModalSummary();
 }
 
 function renderPrintEstimateCard(stats, partCount) {
@@ -2446,25 +2705,28 @@ async function generateNow() {
     const hasSac = data.parts.includes("sacrificial_wall");
     const isSanta = currentMode === "santa_beard";
     jigLoadedForToken = null;
-    document.getElementById("stageGroup").style.display = (hasSac || hasStyledPreview) ? "inline-flex" : "none";
-    document.getElementById("stg-styled").style.display = hasStyledPreview ? "inline-block" : "none";
-    document.getElementById("stg-jig").style.display = isSanta ? "inline-block" : "none";
-    document.getElementById("toggleHeadBtn").style.display = hasHeadPreview ? "inline-block" : "none";
+    document.getElementById("stageGroup").style.display = (hasSac || hasStyledPreview) ? "flex" : "none";
+    document.getElementById("stg-styled").style.display = hasStyledPreview ? "flex" : "none";
+    document.getElementById("stg-jig").style.display = isSanta ? "flex" : "none";
+    document.getElementById("toggleHeadBtn").style.display = hasHeadPreview ? "flex" : "none";
     document.getElementById("openGuideBtn").style.display = isSanta ? "inline-block" : "none";
-    document.getElementById("exportJigBtn").style.display = isSanta ? "block" : "none";
-    const hooksBtn = document.getElementById("exportHooksBtn");
-    if (hooksBtn) {
+    const jigRow = document.getElementById("exportJigRow");
+    if (jigRow) jigRow.style.display = isSanta ? "flex" : "none";
+    const hooksRow = document.getElementById("exportHooksRow");
+    if (hooksRow) {
       const hasHoles = !!(data.stats.params && data.stats.params.strap_holes);
-      hooksBtn.style.display = (isSanta && hasHoles) ? "block" : "none";
+      hooksRow.style.display = (isSanta && hasHoles) ? "flex" : "none";
     }
-    const extBtn = document.getElementById("exportExtBtn");
-    if (extBtn) {
+    const extRow = document.getElementById("exportExtRow");
+    if (extRow) {
       const extSt = data.stats.extension_stats;
-      extBtn.style.display = (isSanta && extSt) ? "block" : "none";
-      if (extSt && extSt.print_estimate) {
-        extBtn.textContent = `下巴加长片 .3MF (${extSt.print_estimate.weight_g}g)`;
+      extRow.style.display = (isSanta && extSt) ? "flex" : "none";
+      const extDesc = document.getElementById("exportExtDesc");
+      if (extDesc && extSt && extSt.print_estimate) {
+        extDesc.textContent = `约 ${extSt.print_estimate.weight_g} g · ${formatPrintDuration(extSt.print_estimate.estimated_minutes)} · 紧贴主胡须下巴内壁固定`;
       }
     }
+    syncExportModalSummary();
     const camInnerBtn = document.getElementById("camInnerBtn");
     if (camInnerBtn) camInnerBtn.style.display = isSanta ? "inline-block" : "none";
     if (!hasStyledPreview && (viewStage === "styled" || viewStage === "jig")) viewStage = "print";

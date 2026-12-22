@@ -6,7 +6,7 @@ from __future__ import annotations
 import struct
 import math
 import numpy as np
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Dict, Any
 
 
 def snap_to_layer(z: float, layer_height: float, first_layer_height: float | None = None) -> float:
@@ -447,11 +447,17 @@ def load_stl_bytes(data: bytes) -> Tuple[np.ndarray, np.ndarray]:
 
 def raycast_down_y(verts: np.ndarray, tris: np.ndarray, origins: np.ndarray) -> dict:
     """
-    Exact pure-NumPy ray-triangle first-hit along -Y direction [0, -1, 0].
+    Exact vectorized pure-NumPy ray-triangle first-hit along -Y direction [0, -1, 0].
+    Global AABB prefiltering + chunked vectorized barycentric intersection for fast Pyodide/CPU execution.
     Returns {ray_index: highest_hit_y} for all rays hitting any triangle at y <= origin_y.
     """
     if len(tris) == 0 or len(origins) == 0:
         return {}
+    origins = np.asarray(origins, dtype=np.float64)
+    ox_all = origins[:, 0]
+    oy_all = origins[:, 1]
+    oz_all = origins[:, 2]
+
     v0 = verts[tris[:, 0]]
     v1 = verts[tris[:, 1]]
     v2 = verts[tris[:, 2]]
@@ -460,10 +466,29 @@ def raycast_down_y(verts: np.ndarray, tris: np.ndarray, origins: np.ndarray) -> 
     x1, y1, z1 = v1[:, 0], v1[:, 1], v1[:, 2]
     x2, y2, z2 = v2[:, 0], v2[:, 1], v2[:, 2]
 
+    # Global ray-bundle AABB prefilter before determinant math
+    min_x = np.minimum(np.minimum(x0, x1), x2) - 1e-7
+    max_x = np.maximum(np.maximum(x0, x1), x2) + 1e-7
+    min_z = np.minimum(np.minimum(z0, z1), z2) - 1e-7
+    max_z = np.maximum(np.maximum(z0, z1), z2) + 1e-7
+    min_y = np.minimum(np.minimum(y0, y1), y2)
+
+    r_min_x, r_max_x = float(ox_all.min()), float(ox_all.max())
+    r_min_z, r_max_z = float(oz_all.min()), float(oz_all.max())
+    r_max_y = float(oy_all.max())
+
     e1x, e1z = x1 - x0, z1 - z0
     e2x, e2z = x2 - x0, z2 - z0
     det = e1x * e2z - e1z * e2x
-    valid = np.abs(det) > 1e-12
+
+    valid = (
+        (np.abs(det) > 1e-12)
+        & (max_x >= r_min_x)
+        & (min_x <= r_max_x)
+        & (max_z >= r_min_z)
+        & (min_z <= r_max_z)
+        & (min_y <= r_max_y + 1e-6)
+    )
     if not np.any(valid):
         return {}
 
@@ -472,54 +497,199 @@ def raycast_down_y(verts: np.ndarray, tris: np.ndarray, origins: np.ndarray) -> 
     e1x, e1z = e1x[valid], e1z[valid]
     e2x, e2z = e2x[valid], e2z[valid]
     inv_det = 1.0 / det[valid]
+    min_x, max_x = min_x[valid], max_x[valid]
+    min_z, max_z = min_z[valid], max_z[valid]
 
-    min_x = np.minimum(np.minimum(x0, x0 + e1x), x0 + e2x) - 1e-7
-    max_x = np.maximum(np.maximum(x0, x0 + e1x), x0 + e2x) + 1e-7
-    min_z = np.minimum(np.minimum(z0, z0 + e1z), z0 + e2z) - 1e-7
-    max_z = np.maximum(np.maximum(z0, z0 + e1z), z0 + e2z) + 1e-7
-
-    hits = {}
-    for r_idx in range(len(origins)):
-        ox, oy, oz = float(origins[r_idx, 0]), float(origins[r_idx, 1]), float(origins[r_idx, 2])
-        cand = np.where((ox >= min_x) & (ox <= max_x) & (oz >= min_z) & (oz <= max_z))[0]
-        if len(cand) == 0:
+    hits: Dict[int, float] = {}
+    n_rays = len(origins)
+    chunk_size = 128
+    for start in range(0, n_rays, chunk_size):
+        end = min(start + chunk_size, n_rays)
+        ox = ox_all[start:end, None]
+        oz = oz_all[start:end, None]
+        in_box = (
+            (ox >= min_x[None, :])
+            & (ox <= max_x[None, :])
+            & (oz >= min_z[None, :])
+            & (oz <= max_z[None, :])
+        )
+        ri, ti = np.nonzero(in_box)
+        if len(ri) == 0:
             continue
-        dx = ox - x0[cand]
-        dz = oz - z0[cand]
-        invd = inv_det[cand]
-        u = (dx * e2z[cand] - dz * e2x[cand]) * invd
-        v = (e1x[cand] * dz - e1z[cand] * dx) * invd
+        r_abs = start + ri
+        dx = ox_all[r_abs] - x0[ti]
+        dz = oz_all[r_abs] - z0[ti]
+        invd = inv_det[ti]
+        u = (dx * e2z[ti] - dz * e2x[ti]) * invd
+        v = (e1x[ti] * dz - e1z[ti] * dx) * invd
         inside = (u >= -1e-7) & (v >= -1e-7) & (u + v <= 1.0 + 1e-7)
         if not np.any(inside):
             continue
-        ci = cand[inside]
+        ri_in = ri[inside]
+        ti_in = ti[inside]
         ui = u[inside]
         vi = v[inside]
-        y_hit = (1.0 - ui - vi) * y0[ci] + ui * y1[ci] + vi * y2[ci]
-        below = y_hit <= oy + 1e-6
-        if np.any(below):
-            hits[r_idx] = float(np.max(y_hit[below]))
+        y_hit = (1.0 - ui - vi) * y0[ti_in] + ui * y1[ti_in] + vi * y2[ti_in]
+        below = y_hit <= oy_all[start + ri_in] + 1e-6
+        if not np.any(below):
+            continue
+        local_max = np.full(end - start, -np.inf, dtype=np.float64)
+        np.maximum.at(local_max, ri_in[below], y_hit[below])
+        for idx_local in np.nonzero(np.isfinite(local_max))[0]:
+            hits[int(start + idx_local)] = float(local_max[idx_local])
     return hits
 
 
 def slice_mesh_segments(verts: np.ndarray, tris: np.ndarray, z: float) -> List[List[float]]:
-    """Return 2D line segments [x1, y1, x2, y2] where mesh crosses plane Z."""
-    z0 = verts[tris[:, 0], 2]
-    z1 = verts[tris[:, 1], 2]
-    z2 = verts[tris[:, 2], 2]
-    below = np.stack([z0 < z, z1 < z, z2 < z], axis=1)
-    cnt = below.sum(axis=1)
-    idx = np.where((cnt == 1) | (cnt == 2))[0]
-    segs = []
-    for i in idx:
-        tv = verts[tris[i]]
-        pts = []
-        for a, b in ((0, 1), (1, 2), (2, 0)):
-            za, zb = tv[a, 2], tv[b, 2]
-            if (za < z) != (zb < z):
-                u = (z - za) / (zb - za)
-                pts.append((tv[a, 0] + u * (tv[b, 0] - tv[a, 0]), tv[a, 1] + u * (tv[b, 1] - tv[a, 1])))
-        if len(pts) == 2:
-            segs.append([round(float(pts[0][0]), 3), round(float(pts[0][1]), 3),
-                         round(float(pts[1][0]), 3), round(float(pts[1][1]), 3)])
-    return segs
+    """Return 2D line segments [x1, y1, x2, y2] where mesh crosses plane Z (fully vectorized NumPy)."""
+    if len(verts) == 0 or len(tris) == 0:
+        return []
+    z_arr = verts[:, 2]
+    z0 = z_arr[tris[:, 0]]
+    z1 = z_arr[tris[:, 1]]
+    z2 = z_arr[tris[:, 2]]
+    b0 = z0 < z
+    b1 = z1 < z
+    b2 = z2 < z
+    cnt = b0.astype(np.int8) + b1.astype(np.int8) + b2.astype(np.int8)
+    mask = (cnt == 1) | (cnt == 2)
+    if not np.any(mask):
+        return []
+
+    t_hit = tris[mask]
+    cnt_hit = cnt[mask]
+    below_hit = np.stack([b0[mask], b1[mask], b2[mask]], axis=1)
+
+    # Every crossing triangle has exactly 1 lone vertex on one side of plane Z and 2 on the other
+    lone_is_below = (cnt_hit == 1)[:, None]
+    lone_col = np.argmax(below_hit == lone_is_below, axis=1)
+    rows = np.arange(len(t_hit))
+
+    va = verts[t_hit[rows, lone_col]]
+    vb = verts[t_hit[rows, (lone_col + 1) % 3]]
+    vc = verts[t_hit[rows, (lone_col + 2) % 3]]
+
+    za = va[:, 2]
+    u1 = (z - za) / (vb[:, 2] - za)
+    u2 = (z - za) / (vc[:, 2] - za)
+
+    p1 = va[:, :2] + u1[:, None] * (vb[:, :2] - va[:, :2])
+    p2 = va[:, :2] + u2[:, None] * (vc[:, :2] - va[:, :2])
+
+    segs = np.round(np.hstack([p1, p2]), 3)
+    return segs.tolist()
+
+
+def compute_mesh_volume_mm3(verts: np.ndarray, tris: np.ndarray) -> float:
+    """Compute exact enclosed volume (mm^3) of a watertight mesh via signed tetrahedra."""
+    if len(verts) == 0 or len(tris) == 0:
+        return 0.0
+    v = np.asarray(verts, dtype=np.float64)
+    t = np.asarray(tris, dtype=np.int32)
+    origin = v[0]
+    v0 = v[t[:, 0]] - origin
+    v1 = v[t[:, 1]] - origin
+    v2 = v[t[:, 2]] - origin
+    signed_vol6 = float(np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum())
+    return abs(signed_vol6) / 6.0
+
+
+def estimate_print_metrics(
+    parts_dict: Dict[str, Tuple[np.ndarray, np.ndarray]],
+    layer_height: float = 0.20,
+    strand_count: int = 0,
+    bbox_mm: Optional[List[float]] = None,
+) -> Dict[str, Any]:
+    """
+    Estimate PLA volume (cm^3), print weight (g), sacrificial waste (g), print duration (min),
+    and build-plate compatibility from printable mesh parts (pure NumPy).
+    """
+    PLA_DENSITY = 1.24  # g/cm^3
+    lh = max(0.08, float(layer_height or 0.20))
+
+    total_vol_mm3 = 0.0
+    total_weight_g = 0.0
+    sacrificial_waste_g = 0.0
+    solid_vol_mm3 = 0.0
+    infill_vol_mm3 = 0.0
+    strand_vol_mm3 = 0.0
+
+    all_mins = []
+    all_maxs = []
+
+    for name, mesh_pair in (parts_dict or {}).items():
+        if not mesh_pair or len(mesh_pair) < 2:
+            continue
+        pv, pt = mesh_pair[0], mesh_pair[1]
+        if pv is None or pt is None or len(pv) == 0 or len(pt) == 0:
+            continue
+        vol_mm3 = compute_mesh_volume_mm3(pv, pt)
+        total_vol_mm3 += vol_mm3
+        all_mins.append(pv.min(axis=0))
+        all_maxs.append(pv.max(axis=0))
+
+        key = str(name).lower()
+        if "strand" in key:
+            fill_factor = 1.0
+            strand_vol_mm3 += vol_mm3
+        elif "sacrificial" in key:
+            fill_factor = 1.0
+            solid_vol_mm3 += vol_mm3
+        elif "inner_mask" in key or "mask" in key:
+            # Thin ~2mm curved shell: 2 wall loops from both faces -> ~90% solid material
+            fill_factor = 0.90
+            solid_vol_mm3 += vol_mm3 * fill_factor
+        elif any(k in key for k in ("plug", "comb", "rod")):
+            # Compact ergonomic styling tools (2 walls + 15% gyroid infill)
+            fill_factor = 0.62
+            infill_vol_mm3 += vol_mm3 * fill_factor
+        else:
+            # Bulk parts (frames, bases, subjects): 2 walls + top/bottom shells + 15% infill
+            fill_factor = 0.48
+            infill_vol_mm3 += vol_mm3 * fill_factor
+
+        part_weight_g = (vol_mm3 * fill_factor / 1000.0) * PLA_DENSITY
+        total_weight_g += part_weight_g
+        if "sacrificial" in key:
+            sacrificial_waste_g += part_weight_g
+
+    if bbox_mm is not None and len(bbox_mm) >= 3:
+        bx, by, bz = float(bbox_mm[0]), float(bbox_mm[1]), float(bbox_mm[2])
+    elif all_mins:
+        vmin = np.min(np.vstack(all_mins), axis=0)
+        vmax = np.max(np.vstack(all_maxs), axis=0)
+        bx, by, bz = float(vmax[0] - vmin[0]), float(vmax[1] - vmin[1]), float(vmax[2] - vmin[2])
+    else:
+        bx, by, bz = 0.0, 0.0, 0.0
+
+    max_xy = max(bx, by)
+    if max_xy <= 180.0 and bz <= 180.0:
+        plate_fit = "A1 mini (180mm)"
+    elif max_xy <= 256.0 and bz <= 256.0:
+        plate_fit = "Standard (256mm)"
+    else:
+        plate_fit = "Large (>256mm)"
+
+    # Bambu/OrcaSlicer-calibrated volumetric rate model (mm^3/s) scaled by layer height
+    lh_scale = (lh / 0.20) ** 0.72
+    wall_rate = 9.5 * lh_scale
+    infill_rate = 12.5 * lh_scale
+    strand_rate = 4.2 * lh_scale
+
+    extrude_sec = (
+        solid_vol_mm3 / max(wall_rate, 0.5)
+        + infill_vol_mm3 / max(infill_rate, 0.5)
+        + strand_vol_mm3 / max(strand_rate, 0.4)
+    )
+    n_layers = bz / lh if bz > 0 else 0.0
+    travel_and_layer_sec = float(strand_count) * 0.55 + n_layers * 1.1
+    prep_sec = 240.0  # Heat-up, auto bed leveling, purge line (~4 min)
+    estimated_minutes = max(5, int(round((extrude_sec + travel_and_layer_sec + prep_sec) / 60.0)))
+
+    return {
+        "volume_cm3": round(total_vol_mm3 / 1000.0, 2),
+        "weight_g": round(total_weight_g, 1),
+        "sacrificial_waste_g": round(sacrificial_waste_g, 1),
+        "estimated_minutes": estimated_minutes,
+        "plate_fit": plate_fit,
+    }

@@ -16,9 +16,12 @@ CORE_FILES = [
     "head_and_styling.py",
     "styling_jig.py",
     "santa_beard.py",
+    "beard_extension.py",
     "grass_grid.py",
     "suspended_scene.py",
     "exporter_3mf.py",
+    "profile_elegoo_cc2_04.json",
+    "profile_bambu_a1m_04.json",
 ]
 
 

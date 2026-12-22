@@ -282,7 +282,7 @@ def generate_styled_santa_strands(
     if n_strands == 0:
         return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
 
-    n_seg = 7
+    n_seg = 8
     arr = np.array(strand_meta, dtype=np.float64)
     rx = arr[:, 0]
     ry = arr[:, 1]
@@ -299,13 +299,16 @@ def generate_styled_santa_strands(
 
     seed = s_coord * 0.93 + z_bot * 0.87 + layer_idx * 2.13
     phase = np.sin(seed * 3.1) * math.pi
-    rand_scale = 0.85 + 0.30 * (0.5 + 0.5 * np.cos(seed * 5.7))
+    phase2 = np.cos(seed * 4.3 + 0.7) * math.pi
+    rand_scale = 0.86 + 0.28 * (0.5 + 0.5 * np.cos(seed * 5.7))
 
     # Smooth continuous mustache blend factor around philtrum/upper lip (zero abrupt step/shelf!)
     # Covers BOTH upper philtrum AND sloped upper sides of the mouth arch so mustache sweeps cleanly around mouth!
-    u_m = np.clip((z_bot - (mouth_top_z - 16.0)) / 14.0, 0.0, 1.0)
-    mustache_w = (u_m * u_m * (3.0 - 2.0 * u_m)) * np.exp(-((s_coord / 34.0) ** 2))
+    u_m = np.clip((z_bot - (mouth_top_z - 15.0)) / 13.0, 0.0, 1.0)
+    mustache_w = (u_m * u_m * (3.0 - 2.0 * u_m)) * np.exp(-((s_coord / 35.0) ** 2))
     side_sign = np.where(s_coord >= 0.0, 1.0, -1.0)
+    # Silky center-parting vector: crisp left/right divide right at philtrum without harsh kinks
+    part_dir = side_sign * (0.35 + 0.65 * np.tanh(np.abs(s_coord) / 5.5))
     center_prox = np.exp(-((s_coord / 26.0) ** 2))
 
     # Sideburn blend (strands along rear cheeks/sideburns sweep gently downward & slightly forward along jaw!)
@@ -321,27 +324,36 @@ def generate_styled_santa_strands(
     for k in range(n_seg):
         t = (k + 0.5) / n_seg
 
-        # 1. Full jawline & sideburn beard drape: smoothly curves downward (-Z) hugging jaw,
-        #    with soft wavy Santa curl & gentle forward/inward cheek flow!
-        bend_angle = (0.24 + 1.28 * (t ** 0.68)) * droop
-        wave_rad = curl * 0.26 * np.sin(t * 2.1 * math.pi + phase) * (t ** 0.8) * rand_scale
-        wave_tan = curl * 0.22 * np.cos(t * 1.7 * math.pi + phase * 1.3) * (t ** 0.7) * rand_scale
+        # 1. Full jawline & sideburn beard drape: smoothly curves downward (-Z) with lush pillowy loft
+        #    and dual-harmonic natural Santa waves!
+        bend_angle = (0.20 + 1.32 * (t ** 0.70)) * droop
+        puff_rad = (0.14 + 0.10 * curl) * math.sin(t * math.pi) * (0.65 + 0.35 * center_prox) * (0.6 + 0.4 * rand_scale)
+        wave_rad = (
+            curl * 0.25 * (np.sin(t * 2.0 * math.pi + phase) + 0.32 * np.sin(t * 3.4 * math.pi + phase2))
+            * (t ** 0.78) * rand_scale
+        )
+        wave_tan = (
+            curl * 0.21 * (np.cos(t * 1.7 * math.pi + phase * 1.2) + 0.28 * np.sin(t * 3.0 * math.pi + phase2))
+            * (t ** 0.72) * rand_scale
+        )
         # Sideburns sweep slightly forward toward jaw/chin for lush continuous fullness (muted near mouth!)
         mouth_clear = np.clip((np.abs(s_coord) - 24.0) / 14.0, 0.0, 1.0)
-        jaw_gather = -side_sign * (0.16 + 0.14 * sb_frac) * mouth_clear * (t ** 0.85) * droop
+        jaw_gather = -side_sign * (0.15 + 0.14 * sb_frac) * mouth_clear * (t ** 0.85) * droop
 
-        dir_rad_b = np.cos(bend_angle) + wave_rad
+        dir_rad_b = np.cos(bend_angle) + puff_rad + wave_rad
         dir_tan_b = jaw_gather + wave_tan
-        dir_z_b = -np.sin(bend_angle) + curl * 0.15 * (t ** 2.2) * np.cos(phase)
+        dir_z_b = -np.sin(bend_angle) + curl * 0.18 * (t ** 2.1) * np.cos(phase)
 
-        # 2. Upper-lip mustache: sweeps outward left/right cleanly PAST mouth corners, then flows into cheek beard!
-        sweep = side_sign * (0.85 + 0.65 * center_prox) * ((1.0 - 0.35 * t) ** 0.5) * droop
-        m_bend = (0.15 + 0.98 * (t ** 0.85)) * droop
-        m_rad = np.cos(m_bend) * 0.68 + curl * 0.14 * np.sin(t * 1.8 * math.pi + phase)
-        m_droop = -np.sin(m_bend) * (0.65 + 0.35 * t) + curl * 0.14 * (t ** 2.5)
+        # 2. Upper-lip handlebar mustache: graceful smooth 八字 center part sweeping cleanly PAST mouth corners,
+        #    arching gently outward & curling lightly at the tapered tips!
+        sweep_env = (1.0 - 0.32 * (t ** 1.3)) * (0.88 + 0.24 * math.sin(t * math.pi))
+        sweep = part_dir * (0.95 + 0.70 * center_prox) * sweep_env * droop
+        m_bend = (0.12 + 0.94 * (t ** 0.88)) * droop
+        m_rad = np.cos(m_bend) * 0.72 + 0.10 * math.sin(t * math.pi) + curl * 0.14 * np.sin(t * 1.8 * math.pi + phase)
+        m_droop = -np.sin(m_bend) * (0.58 + 0.42 * t) + curl * 0.22 * (t ** 2.2)
 
         dir_rad = (1.0 - mustache_w) * dir_rad_b + mustache_w * m_rad
-        dir_tan = (1.0 - mustache_w) * dir_tan_b + mustache_w * (sweep + wave_tan * 0.4)
+        dir_tan = (1.0 - mustache_w) * dir_tan_b + mustache_w * (sweep + wave_tan * 0.35)
         dir_z = (1.0 - mustache_w) * dir_z_b + mustache_w * m_droop
 
         dx = dir_rad * nx + dir_tan * tx
@@ -373,12 +385,19 @@ def generate_styled_santa_strands(
     up = np.cross(side, tang)
     up /= np.maximum(np.linalg.norm(up, axis=2, keepdims=True), 1e-8)
 
+    # Natural hair-tip taper: full thickness near root, smoothly tapering down to 60% at tips!
     n_st = n_seg + 1
+    t_node = np.linspace(0.0, 1.0, n_st, dtype=np.float64)
+    u_taper = np.clip((t_node - 0.25) / 0.75, 0.0, 1.0)
+    taper = 1.0 - 0.40 * (u_taper * u_taper * (3.0 - 2.0 * u_taper))
+    hw_t = hw * taper[None, :, None]
+    hh_t = hh * taper[None, :, None]
+
     corners = np.empty((n_strands, n_st, 4, 3), dtype=np.float64)
-    corners[:, :, 0, :] = pts - side * hw - up * hh
-    corners[:, :, 1, :] = pts + side * hw - up * hh
-    corners[:, :, 2, :] = pts + side * hw + up * hh
-    corners[:, :, 3, :] = pts - side * hw + up * hh
+    corners[:, :, 0, :] = pts - side * hw_t - up * hh_t
+    corners[:, :, 1, :] = pts + side * hw_t - up * hh_t
+    corners[:, :, 2, :] = pts + side * hw_t + up * hh_t
+    corners[:, :, 3, :] = pts - side * hw_t + up * hh_t
 
     verts = corners.reshape(-1, 3)
     if shift is not None:

@@ -15,26 +15,30 @@ const CORE_FILES = [
   "head_and_styling.py",
   "styling_jig.py",
   "santa_beard.py",
+  "beard_extension.py",
   "grass_grid.py",
   "suspended_scene.py",
   "exporter_3mf.py",
+  "profile_elegoo_cc2_04.json",
+  "profile_bambu_a1m_04.json",
 ];
 
 let pyodide = null;
 let initPromise = null;
 
-function reportProgress(msg) {
-  self.postMessage({ type: "progress", message: msg });
+function reportProgress(msg, percent = null) {
+  self.postMessage({ type: "progress", message: msg, percent });
 }
 
 async function loadPyodideWithFallback() {
   let lastErr = null;
   for (const baseUrl of PYODIDE_CDNS) {
     try {
-      reportProgress("正在加载在线 3D 几何内核 (Python WASM)...");
+      reportProgress("正在加载在线 3D 几何内核 (Python WASM)...", 15);
       importScripts(baseUrl + "pyodide.js");
+      reportProgress("正在初始化 WebAssembly 运行时...", 32);
       const py = await loadPyodide({ indexURL: baseUrl });
-      reportProgress("正在加载 NumPy & Shapely CAD 引擎（首次约 5-10 秒，后续秒开）...");
+      reportProgress("正在加载 NumPy & Shapely CAD 引擎（首次约 5-10 秒，后续秒开）...", 55);
       await py.loadPackage(["numpy", "shapely"]);
       return py;
     } catch (e) {
@@ -50,19 +54,24 @@ async function initEngine() {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     const py = await loadPyodideWithFallback();
-    reportProgress("正在装载桥接细丝 3D 生成模块...");
+    reportProgress("正在装载桥接细丝 3D 生成模块...", 78);
     try { py.FS.mkdir("/home/pyodide/core"); } catch (_) {}
 
     const base = self.location.href.replace(/\/[^/]*$/, "/");
+    let loadedCount = 0;
     await Promise.all(CORE_FILES.map(async (fname) => {
       const resp = await fetch(base + "core/" + fname, { cache: "no-cache" });
       if (!resp.ok) throw new Error("Failed to load core/" + fname + " (" + resp.status + ")");
       const text = await resp.text();
       py.FS.writeFile("/home/pyodide/core/" + fname, text);
+      loadedCount += 1;
+      const pct = 78 + Math.round((loadedCount / CORE_FILES.length) * 14);
+      reportProgress(`正在装载 3D 内核模块 (${loadedCount}/${CORE_FILES.length})...`, pct);
     }));
 
+    reportProgress("正在编译 CAD 几何管线...", 94);
     await py.runPythonAsync(`
-import sys, os, json, uuid, struct, base64
+import sys, os, json, uuid, struct, base64, inspect
 from dataclasses import fields
 import numpy as np
 
@@ -70,6 +79,7 @@ if "/home/pyodide" not in sys.path:
     sys.path.insert(0, "/home/pyodide")
 
 from core.santa_beard import SantaBeardParams, generate_santa_beard
+from core.beard_extension import generate_beard_extension
 from core.head_and_styling import generate_styled_santa_strands
 from core.styling_jig import generate_styling_jig_kit
 from core.grass_grid import GrassGridParams, generate_grass_grid
@@ -107,6 +117,69 @@ def _coerce_dataclass(cls, raw):
         except Exception:
             pass
     return cls(**kwargs)
+
+PART_3MF_COLORS = {
+    "inner_mask": "#E2E8F0",
+    "base": "#15803D",
+    "frame": "#2563EB",
+    "subject": "#FACC15",
+    "strands": "#FFFFFF",
+    "sacrificial_wall": "#F59E0B",
+    "parting_plug": "#F97316",
+    "beard_comb": "#38BDF8",
+    "curl_rod": "#A855F7",
+}
+
+MODE_PART_3MF_COLORS = {
+    "santa_beard": {
+        "inner_mask": "#E2E8F0",
+        "strands": "#FFFFFF",
+        "sacrificial_wall": "#F59E0B",
+        "ext_spine": "#E2E8F0",
+        "ext_strands": "#FFFFFF",
+        "ext_sacrificial_wall": "#F59E0B",
+    },
+    "grass_grid": {
+        "base": "#15803D",
+        "strands": "#22C55E",
+        "sacrificial_wall": "#F59E0B",
+    },
+    "suspended_scene": {
+        "frame": "#2563EB",
+        "subject": "#FACC15",
+        "strands": "#38BDF8",
+    },
+    "styling_jig": {
+        "parting_plug": "#F97316",
+        "beard_comb": "#38BDF8",
+        "curl_rod": "#A855F7",
+    },
+}
+
+def _export_3mf_compat(verts, tris, model_name, slicer_profile, parts=None, mode=None, multicolor=False, printer_profile="elegoo_cc"):
+    sig_params = inspect.signature(mesh_to_3mf_bytes).parameters
+    kwargs = {
+        "model_name": model_name,
+        "slicer_profile": slicer_profile,
+    }
+    if "multicolor" in sig_params:
+        kwargs["multicolor"] = bool(multicolor)
+    if "printer_profile" in sig_params:
+        kwargs["printer_profile"] = str(printer_profile or "elegoo_cc")
+    if parts and "parts" in sig_params:
+        valid_parts = {
+            k: v for k, v in parts.items()
+            if v is not None and len(v[0]) > 0 and len(v[1]) > 0
+        }
+        if valid_parts:
+            kwargs["parts"] = valid_parts
+            if "part_colors" in sig_params:
+                palette = MODE_PART_3MF_COLORS.get(mode or "", PART_3MF_COLORS)
+                kwargs["part_colors"] = {
+                    k: palette.get(k, PART_3MF_COLORS.get(k, "#E2E8F0"))
+                    for k in valid_parts
+                }
+    return mesh_to_3mf_bytes(verts, tris, **kwargs)
 
 def _pack_mesh_binary(verts, tris, smooth=False):
     if len(tris) == 0 or len(verts) == 0:
@@ -172,7 +245,7 @@ def api_generate(payload_json):
         "tris": result["tris"],
         "parts": result["parts"],
         "preview_parts": result.get("preview_parts", {}),
-        "styling_context": result.get("styling_context"),
+        "styling_ctx": result.get("styling_ctx") or result.get("styling_context"),
         "stats": result["stats"],
         "bmin": bmin,
         "bmax": bmax,
@@ -207,24 +280,58 @@ def api_mesh(token, part):
         v, t = item["preview_parts"][part]
     else:
         raise KeyError(f"Unknown part: {part}")
-    return _pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "ear_straps")))
+    return _pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "ear_straps", "subject")))
 
-def api_restyle(token, droop, curl):
+def api_restyle(token, droop, curl, part="styled_strands"):
     item = MODEL_CACHE.get(token)
-    if not item or not item.get("styling_context"):
+    ctx = item.get("styling_ctx") if item else None
+    if not ctx:
         raise KeyError("No styling context")
-    ctx = item["styling_context"]
+    if part == "ext_styled_preview" and ctx.get("ext_ctx"):
+        ectx = ctx["ext_ctx"]
+        ev, et = generate_styled_santa_strands(
+            strand_meta=ectx["strand_meta"],
+            strand_width=ctx["strand_width"],
+            strand_height=ctx["strand_height"],
+            mouth_top_z=999.0,
+            s_max=ctx["s_max"],
+            shift=ectx["shift"],
+            droop=float(droop),
+            curl=float(curl),
+        )
+        item["preview_parts"]["ext_styled_preview"] = (ev, et)
+        return _pack_mesh_binary(ev, et)
     sv, st = generate_styled_santa_strands(
-        ctx["strand_meta"],
-        droop_strength=float(droop),
-        curl_strength=float(curl),
+        strand_meta=ctx["strand_meta"],
         strand_width=ctx["strand_width"],
-        strand_thickness=ctx["strand_height"],
+        strand_height=ctx["strand_height"],
+        mouth_top_z=ctx["mouth_top_z"],
+        s_max=ctx["s_max"],
         shift=ctx["shift"],
-        jaw_width=ctx.get("jaw_width", 136.0),
+        droop=float(droop),
+        curl=float(curl),
     )
     item["preview_parts"]["styled_strands"] = (sv, st)
     return _pack_mesh_binary(sv, st)
+
+def api_export_extension(token, fmt, multicolor=False, printer_profile="elegoo_cc"):
+    item = MODEL_CACHE.get(token)
+    if item and item.get("styling_ctx") and "params" in item["styling_ctx"]:
+        bp = item["styling_ctx"]["params"]
+    else:
+        bp = SantaBeardParams(enable_extension=True)
+    ext = generate_beard_extension(bp)
+    if fmt == "stl":
+        return mesh_to_stl_bytes(ext["verts"], ext["tris"], header_text="Santa Beard Chin Extension")
+    return _export_3mf_compat(
+        ext["verts"], ext["tris"],
+        model_name="santa_beard_extension",
+        slicer_profile=ext["stats"]["slicer_profile"],
+        parts=ext.get("parts"),
+        mode="santa_beard",
+        multicolor=multicolor,
+        printer_profile=printer_profile,
+    )
 
 def api_slice(token, z):
     item = MODEL_CACHE.get(token)
@@ -238,19 +345,23 @@ def api_slice(token, z):
         "max": item["bmax"][:2],
     })
 
-def api_export(token, fmt, name):
+def api_export(token, fmt, name, multicolor=False, printer_profile="elegoo_cc"):
     item = MODEL_CACHE.get(token)
     if not item:
         raise KeyError("Model token expired")
     if fmt == "stl":
         return mesh_to_stl_bytes(item["verts"], item["tris"], header_text=f"Bridge-Strand Studio: {name}")
-    return mesh_to_3mf_bytes(
+    return _export_3mf_compat(
         item["verts"], item["tris"],
         model_name=name,
         slicer_profile=item["stats"].get("slicer_profile", {}),
+        parts=item.get("parts"),
+        mode=item.get("mode") or item["stats"].get("mode"),
+        multicolor=multicolor,
+        printer_profile=printer_profile,
     )
 
-def api_export_jig(token, fmt):
+def api_export_jig(token, fmt, multicolor=False, printer_profile="elegoo_cc"):
     mw, mh = 23.0, 25.0
     item = MODEL_CACHE.get(token)
     if item:
@@ -260,17 +371,26 @@ def api_export_jig(token, fmt):
     jig = generate_styling_jig_kit(mouth_half_width=mw, mouth_height=max(16.0, mh))
     if fmt == "stl":
         return mesh_to_stl_bytes(jig["verts"], jig["tris"], header_text="Santa Beard 70C Styling Jig")
-    return mesh_to_3mf_bytes(
+    return _export_3mf_compat(
         jig["verts"], jig["tris"],
         model_name="santa_beard_styling_jig",
         slicer_profile=jig["stats"]["slicer_profile"],
+        parts=jig.get("parts"),
+        mode="styling_jig",
+        multicolor=multicolor,
+        printer_profile=printer_profile,
     )
 `);
     pyodide = py;
-    reportProgress("引擎就绪，正在生成 3D 模型...");
+    reportProgress("引擎就绪，正在生成 3D 模型...", 100);
     return py;
   })();
-  return initPromise;
+  try {
+    return await initPromise;
+  } catch (err) {
+    initPromise = null;
+    throw err;
+  }
 }
 
 function pyBytesToArrayBuffer(pyObj) {
@@ -301,7 +421,13 @@ self.onmessage = async (ev) => {
       self.postMessage({ id, ok: true, result: buf }, [buf]);
     } else if (action === "restyle") {
       const fn = py.globals.get("api_restyle");
-      const res = fn(args.token, args.droop, args.curl);
+      const res = fn(args.token, args.droop, args.curl, args.part || "styled_strands");
+      fn.destroy();
+      const buf = pyBytesToArrayBuffer(res);
+      self.postMessage({ id, ok: true, result: buf }, [buf]);
+    } else if (action === "export_extension") {
+      const fn = py.globals.get("api_export_extension");
+      const res = fn(args.token, args.fmt || "3mf", !!args.multicolor, args.printer_profile || "elegoo_cc");
       fn.destroy();
       const buf = pyBytesToArrayBuffer(res);
       self.postMessage({ id, ok: true, result: buf }, [buf]);
@@ -312,13 +438,13 @@ self.onmessage = async (ev) => {
       self.postMessage({ id, ok: true, result: JSON.parse(jsonStr) });
     } else if (action === "export") {
       const fn = py.globals.get("api_export");
-      const res = fn(args.token, args.fmt, args.name);
+      const res = fn(args.token, args.fmt, args.name, !!args.multicolor, args.printer_profile || "elegoo_cc");
       fn.destroy();
       const buf = pyBytesToArrayBuffer(res);
       self.postMessage({ id, ok: true, result: buf }, [buf]);
     } else if (action === "export_jig") {
       const fn = py.globals.get("api_export_jig");
-      const res = fn(args.token, args.fmt || "3mf");
+      const res = fn(args.token, args.fmt || "3mf", !!args.multicolor, args.printer_profile || "elegoo_cc");
       fn.destroy();
       const buf = pyBytesToArrayBuffer(res);
       self.postMessage({ id, ok: true, result: buf }, [buf]);

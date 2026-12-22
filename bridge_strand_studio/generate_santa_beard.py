@@ -35,7 +35,16 @@ def verify_and_export(name: str, params: SantaBeardParams, out_dir: str):
     stl_path = os.path.join(out_dir, f"{name}.stl")
     mf_path = os.path.join(out_dir, f"{name}.3mf")
     write_binary_stl(stl_path, verts, tris, header_text=f"Bridge-Strand Studio - {name}")
-    mf_bytes = write_3mf(mf_path, verts, tris, model_name=name, slicer_profile=stats["slicer_profile"])
+    mf_bytes = write_3mf(
+        mf_path,
+        verts,
+        tris,
+        model_name=name,
+        slicer_profile=stats["slicer_profile"],
+        parts=res["parts"],
+        multicolor=False,
+        printer_profile="elegoo_cc",
+    )
     print(f"  Exported STL: {stl_path} ({os.path.getsize(stl_path)/1024:.1f} KB)")
     print(f"  Exported 3MF: {mf_path} ({mf_bytes/1024:.1f} KB)")
 
@@ -43,7 +52,7 @@ def verify_and_export(name: str, params: SantaBeardParams, out_dir: str):
 if __name__ == "__main__":
     out = r"e:\建模\output"
 
-    # Variant 1: Classic Full-Jawline Wraparound Santa Claus Beard (fits even 180x180 mini beds!)
+    # Variant 1: Classic Full-Jawline Wraparound Santa Claus Beard (185.3x135.05x87.2 mm; fits Elegoo CC/CC2 256x256 beds, exceeds 180mm A1 mini)
     classic = SantaBeardParams(
         jaw_width=136.0,
         jaw_depth=82.0,
@@ -82,7 +91,16 @@ if __name__ == "__main__":
     jig_stl = os.path.join(out, "santa_beard_styling_jig.stl")
     jig_3mf = os.path.join(out, "santa_beard_styling_jig.3mf")
     write_binary_stl(jig_stl, jig["verts"], jig["tris"], header_text="Santa Beard 70C Styling Jig Kit")
-    write_3mf(jig_3mf, jig["verts"], jig["tris"], model_name="santa_beard_styling_jig", slicer_profile=jig["stats"]["slicer_profile"])
+    write_3mf(
+        jig_3mf,
+        jig["verts"],
+        jig["tris"],
+        model_name="santa_beard_styling_jig",
+        slicer_profile=jig["stats"]["slicer_profile"],
+        parts=jig["parts"],
+        multicolor=False,
+        printer_profile="elegoo_cc",
+    )
     print(f"\n================ santa_beard_styling_jig ================")
     print(f"  BBox (mm): {jig['stats']['bbox_mm']} | tris={jig['stats']['triangle_count']}")
     print(f"  Exported STL: {jig_stl} ({os.path.getsize(jig_stl)/1024:.1f} KB)")

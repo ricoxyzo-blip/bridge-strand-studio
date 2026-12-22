@@ -31,6 +31,7 @@ from .mesh_utils import (
     make_beams_batch,
     make_curved_strip_wall,
     merge_meshes,
+    estimate_print_metrics,
 )
 from .head_and_styling import (
     generate_mannequin_head,
@@ -79,6 +80,10 @@ class SantaBeardParams:
     sacrificial_wall_thickness: float = 0.65
     sacrificial_foot_brim: bool = True
     sacrificial_foot_width: float = 4.0
+
+    # Optional snap-fit lower chin beard extension curtain (printed separately, 0 glue, 0 support!)
+    enable_extension: bool = False
+    extension_length: float = 58.0
 
 
 class EllipticalJawCurve:
@@ -143,6 +148,31 @@ def _beard_length_at_phi(phi: np.ndarray | float, p: SantaBeardParams) -> np.nda
     u = np.minimum(1.0, np.abs(phi) / wrap_rad)
     blend = 0.5 * (1.0 + np.cos(math.pi * u))
     return p.beard_length_cheek + (p.beard_length_center - p.beard_length_cheek) * (blend ** 1.05)
+
+
+def _build_mouth_polygon_sz(p: SantaBeardParams) -> Polygon | None:
+    """Build the smooth 45-deg self-supporting Gothic mustache mouth cutout in (s, z) coordinates."""
+    if not p.mouth_enabled:
+        return None
+    s_mw = p.mouth_half_width
+    z_bot_c = p.mouth_bottom_z
+    z_corner = z_bot_c + 6.0
+    z_peak = max(p.mouth_top_z, z_corner + s_mw * 0.92)
+    z_peak = min(z_peak, p.total_height - 10.5)
+
+    mouth_pts: List[Tuple[float, float]] = []
+    for k in range(33):
+        u = -1.0 + 2.0 * (k / 32.0)
+        mouth_pts.append((u * s_mw, z_bot_c + (z_corner - z_bot_c) * (u * u)))
+    for k in range(1, 25):
+        t = k / 24.0
+        mouth_pts.append((s_mw * (1.0 - t), z_corner + (z_peak - z_corner) * (t ** 0.92)))
+    for k in range(1, 24):
+        t = k / 24.0
+        mouth_pts.append((-s_mw * t, z_corner + (z_peak - z_corner) * ((1.0 - t) ** 0.92)))
+
+    mouth_poly = Polygon(mouth_pts).buffer(-2.2, join_style=1).buffer(2.2, join_style=1, quad_segs=14)
+    return None if mouth_poly.is_empty else mouth_poly
 
 
 def _build_mask_polygon_sz(p: SantaBeardParams, curve: EllipticalJawCurve) -> Tuple[Polygon, Tuple[float, float]]:
@@ -211,58 +241,52 @@ def _build_mask_polygon_sz(p: SantaBeardParams, curve: EllipticalJawCurve) -> Tu
     poly = Polygon(outer_pts).buffer(0)
 
     # Top-Rear Reinforced Ear-Loop Eyelet Tabs!
-    # Smoothly protrudes slightly past s_max along exact end-tangent (NO clamping!), guaranteeing
-    # a rock-solid >=3.4mm closed ring 360 deg around the teardrop eyelet hole!
+    # Smoothly protrudes slightly past s_max along exact end-tangent (NO clamping!), using an exact
+    # Minkowski offset around the entire teardrop hole so solid ring thickness is >= 4.0mm (> 3.8mm)
+    # 360 deg around the hole (including the top 45-deg teardrop apex!).
     eyelet_s = s_max - 4.0
     eyelet_z = z_top_ear - 7.5
     if p.strap_holes and p.strap_hole_radius >= 1.0:
         r = p.strap_hole_radius
+        ring_wall = 4.0  # Guaranteed >= 3.8mm solid wall around every point of the teardrop hole
         eyelet_s = s_max + 0.5
-        eyelet_z = z_top_ear - 7.5
-        r_boss = r + 3.8  # Guaranteed >=3.8mm thick solid ring all around the hole!
+        eyelet_z = min(z_top_ear - 7.5, p.total_height - (r * math.sqrt(2.0) + ring_wall + 0.4))
+        eyelet_z = max(eyelet_z, z_sb_bot + r + ring_wall + 2.0)
+        r_boss = r + ring_wall
         for sign in (-1.0, 1.0):
-            # Full smooth circular boss + 42-deg self-supporting lower gusset into rear sideburn!
-            boss_circle = Point(sign * eyelet_s, eyelet_z).buffer(r_boss, resolution=24)
-            gusset_pts = [
-                (sign * (eyelet_s + r_boss * 0.85), eyelet_z - r_boss * 0.5),
-                (sign * (s_max - 4.0), eyelet_z - r_boss - 10.0),
-                (sign * (s_max - 8.0), eyelet_z + r_boss * 0.6),
-                (sign * (eyelet_s), eyelet_z + r_boss),
-            ]
-            tab_poly = boss_circle.union(Polygon(gusset_pts).buffer(0))
-            poly = poly.union(tab_poly)
-
-            # Cut clean self-supporting teardrop eyelet hole strictly inside the boss!
             cx = sign * eyelet_s
             td_pts: List[Tuple[float, float]] = []
             for k in range(37):
                 ang = math.radians(135.0 + 270.0 * (k / 36.0))
                 td_pts.append((cx + r * math.cos(ang), eyelet_z + r * math.sin(ang)))
             td_pts.append((cx, eyelet_z + r * math.sqrt(2.0)))
-            poly = poly.difference(Polygon(td_pts).buffer(0))
+            td_poly = Polygon(td_pts).buffer(0)
+
+            # Exact Minkowski offset guarantees >= 4.0mm wall thickness even at the teardrop peak!
+            boss_poly = td_poly.buffer(ring_wall, join_style=1, quad_segs=16)
+            gusset_bot_z = max(z_sb_bot + 1.0, eyelet_z - r_boss - 10.5)
+            gusset_pts = [
+                (sign * (eyelet_s + r_boss * 0.78), eyelet_z - r_boss * 0.52),
+                (sign * (s_max - 4.0), gusset_bot_z),
+                (sign * (s_max - 8.5), eyelet_z + r_boss * 0.65),
+                (sign * eyelet_s, eyelet_z + r * math.sqrt(2.0) + ring_wall * 0.85),
+            ]
+            tab_poly = boss_poly.union(Polygon(gusset_pts).buffer(0))
+            poly = poly.union(tab_poly)
+
+            # Cut clean self-supporting teardrop eyelet hole strictly inside the boss!
+            poly = poly.difference(td_poly)
 
     # Subtract generous smooth smiling mouth cutout (45-deg self-supporting Gothic mustache arch!)
-    if p.mouth_enabled:
-        s_mw = p.mouth_half_width
-        z_bot_c = p.mouth_bottom_z
-        z_corner = z_bot_c + 6.0
-        z_peak = max(p.mouth_top_z, z_corner + s_mw * 0.92)
-        z_peak = min(z_peak, p.total_height - 10.5)
+    mouth_poly = _build_mouth_polygon_sz(p)
+    if mouth_poly is not None:
+        poly = poly.difference(mouth_poly)
 
-        mouth_pts: List[Tuple[float, float]] = []
-        for k in range(33):
-            u = -1.0 + 2.0 * (k / 32.0)
-            mouth_pts.append((u * s_mw, z_bot_c + (z_corner - z_bot_c) * (u * u)))
-        for k in range(1, 25):
-            t = k / 24.0
-            mouth_pts.append((s_mw * (1.0 - t), z_corner + (z_peak - z_corner) * (t ** 0.92)))
-        for k in range(1, 24):
-            t = k / 24.0
-            mouth_pts.append((-s_mw * t, z_corner + (z_peak - z_corner) * ((1.0 - t) ** 0.92)))
-
-        mouth_poly = Polygon(mouth_pts).buffer(-2.2, join_style=1).buffer(2.2, join_style=1, quad_segs=14)
-        if not mouth_poly.is_empty:
-            poly = poly.difference(mouth_poly)
+    # Subtract 3 hidden 45-deg self-supporting chin snap-slots when separate extension piece is enabled!
+    if getattr(p, "enable_extension", False):
+        from .beard_extension import build_extension_slot_polys
+        for slot_poly in build_extension_slot_polys(p, s_max):
+            poly = poly.difference(slot_poly)
 
     poly = poly.simplify(0.015, preserve_topology=True).buffer(0)
     if poly.geom_type == "MultiPolygon":
@@ -516,9 +540,7 @@ def _extrude_polygon_along_curve(
 
     bevel_w = min(0.55, wall_thickness * 0.28) if comfort_bevel else 0.0
     if bevel_w > 0.05:
-        # Extend flat Z=0 bottom downward by 2mm before inward buffering so Z=0 stays 100% full width!
-        bed_ext = box(min_s - 1.0, -2.5, max_s + 1.0, 0.05)
-        # Only extend below areas that actually touch Z=0!
+        # Extend flat Z=0 bottom downward before inward buffering so Z=0 stays 100% full width!
         z0_slice = poly_sz.intersection(box(min_s - 1.0, -0.05, max_s + 1.0, 0.25))
         if not z0_slice.is_empty:
             z0_min_s, _, z0_max_s, _ = z0_slice.bounds
@@ -634,12 +656,15 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
         mask_poly, curve, p.inner_wall_thickness, strip_step_mm=2.0, comfort_bevel=p.comfort_edge_bevel
     )
 
-    # Strand root zone: inset 1.4mm from all rims (gives clean smooth lip margin around mouth & edges!)
+    # Strand root zone: inset 1.4mm from outer rims + clean >=1.9mm lip safety margin around mouth!
     root_zone = mask_poly.buffer(-1.4)
+    mouth_poly = _build_mouth_polygon_sz(p)
+    if mouth_poly is not None:
+        root_zone = root_zone.difference(mouth_poly.buffer(1.9, join_style=1, quad_segs=12))
     if p.strap_holes:
-        # Exclude a clean 6mm radius keep-out zone around both ear-loop tabs so cord threads effortlessly!
+        # Exclude a clean keep-out zone around both reinforced ear-loop tabs so cord threads effortlessly!
         for sign in (-1.0, 1.0):
-            root_zone = root_zone.difference(Point(sign * eyelet_s, eyelet_z).buffer(p.strap_hole_radius + 4.8))
+            root_zone = root_zone.difference(Point(sign * eyelet_s, eyelet_z).buffer(p.strap_hole_radius + 5.2))
     root_zone_prep = prep(root_zone if not root_zone.is_empty else mask_poly)
 
     # 2. Outer sacrificial wall
@@ -772,9 +797,12 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
     slicer_profile = {
         "layer_height": lh,
         "initial_layer_print_height": lh,
+        "strand_width": round(p.strand_width, 2),
         "wall_generator": "arachne" if needs_arachne else "classic",
         "detect_thin_wall": 1 if needs_arachne else 0,
+        "outer_wall_speed": 60,
         "bridge_speed": 45 if max_span <= 42 else 35,
+        "bridge_flow": 0.95 if needs_arachne else 1.0,
         "fan_max_speed": 100,
         "enable_support": 0,
         "brim_type": "outer_only" if not p.sacrificial_foot_brim else "auto_brim",
@@ -818,19 +846,55 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
         curl=0.65,
     )
 
+    # Measure actual CAD-verified ear-loop ring thickness & mouth safety margin for diagnostics
+    ear_loop_ring_mm = 0.0
+    if p.strap_holes and p.strap_hole_radius >= 1.0:
+        ext_ring = mask_poly.exterior
+        eyelet_holes = [ring for ring in mask_poly.interiors if abs(abs(ring.centroid.x) - eyelet_s) < 3.5]
+        if eyelet_holes:
+            ear_loop_ring_mm = round(
+                min(ext_ring.distance(Point(pt)) for ring in eyelet_holes for pt in ring.coords), 2
+            )
+    mouth_margin_mm = 0.0
+    if mouth_poly is not None and strand_meta:
+        mouth_margin_mm = round(
+            min(mouth_poly.distance(Point(m[5], m[2] + strand_h * 0.5)) for m in strand_meta), 2
+        )
+
+    parts_dict = {
+        "inner_mask": (mask_v, mask_t),
+        "strands": (strands_v, strands_t),
+        "sacrificial_wall": (sac_v, sac_t),
+    }
+    print_estimate = estimate_print_metrics(
+        parts_dict,
+        layer_height=lh,
+        strand_count=len(spans_list),
+        bbox_mm=bbox_size,
+    )
+
+    preview_parts = {
+        "mannequin_head": (head_v, head_t),
+        "ear_straps": (straps_v, straps_t),
+        "styled_strands": (styled_v, styled_t),
+    }
+    ext_stats = None
+    ext_styling_ctx = None
+    if getattr(p, "enable_extension", False):
+        from .beard_extension import generate_beard_extension, EXT_SPINE_HEIGHT
+        ext_res = generate_beard_extension(p, main_shift=shift)
+        preview_parts.update(ext_res["assembled_parts"])
+        ext_stats = ext_res["stats"]
+        ext_styling_ctx = {
+            "strand_meta": ext_res["strand_meta"],
+            "shift": np.array([shift[0], shift[1], shift[2] - EXT_SPINE_HEIGHT], dtype=np.float64),
+        }
+
     return {
         "verts": all_v,
         "tris": all_t,
-        "parts": {
-            "inner_mask": (mask_v, mask_t),
-            "strands": (strands_v, strands_t),
-            "sacrificial_wall": (sac_v, sac_t),
-        },
-        "preview_parts": {
-            "mannequin_head": (head_v, head_t),
-            "ear_straps": (straps_v, straps_t),
-            "styled_strands": (styled_v, styled_t),
-        },
+        "parts": parts_dict,
+        "preview_parts": preview_parts,
         "styling_ctx": {
             "strand_meta": strand_meta,
             "strand_width": p.strand_width,
@@ -839,6 +903,7 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
             "s_max": s_max,
             "shift": shift,
             "params": p,
+            "ext_ctx": ext_styling_ctx,
         },
         "stats": {
             "mode": "santa_beard",
@@ -851,6 +916,10 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
             "z_pitch_mm": round(z_pitch, 2),
             "span_range_mm": [round(min_span, 1), round(max_span, 1)],
             "support_free": True,
+            "ear_loop_ring_mm": ear_loop_ring_mm,
+            "mouth_margin_mm": mouth_margin_mm,
+            "print_estimate": print_estimate,
+            "extension_stats": ext_stats,
             "slicer_profile": slicer_profile,
             "warnings": warnings,
             "params": asdict(p),

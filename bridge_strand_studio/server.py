@@ -10,6 +10,7 @@ Supports:
 """
 from __future__ import annotations
 import base64
+import inspect
 import json
 import os
 import struct
@@ -28,6 +29,7 @@ WEB_DIR = os.path.join(ROOT_DIR, "web")
 sys.path.insert(0, ROOT_DIR)
 
 from core.santa_beard import SantaBeardParams, generate_santa_beard
+from core.beard_extension import generate_beard_extension
 from core.head_and_styling import generate_styled_santa_strands
 from core.styling_jig import generate_styling_jig_kit
 from core.grass_grid import GrassGridParams, generate_grass_grid
@@ -76,6 +78,90 @@ def _coerce_dataclass(cls, raw: Dict[str, Any]):
         except Exception:
             pass
     return cls(**kwargs)
+
+
+# AMS multi-part hex colors for Bambu Studio / OrcaSlicer 3MF import
+PART_3MF_COLORS = {
+    "inner_mask": "#E2E8F0",
+    "base": "#15803D",
+    "frame": "#2563EB",
+    "subject": "#FACC15",
+    "strands": "#FFFFFF",
+    "sacrificial_wall": "#F59E0B",
+    "parting_plug": "#F97316",
+    "beard_comb": "#38BDF8",
+    "curl_rod": "#A855F7",
+}
+
+MODE_PART_3MF_COLORS = {
+    "santa_beard": {
+        "inner_mask": "#E2E8F0",
+        "strands": "#FFFFFF",
+        "sacrificial_wall": "#F59E0B",
+    },
+    "grass_grid": {
+        "base": "#15803D",
+        "strands": "#22C55E",
+        "sacrificial_wall": "#F59E0B",
+    },
+    "suspended_scene": {
+        "frame": "#2563EB",
+        "subject": "#FACC15",
+        "strands": "#38BDF8",
+    },
+    "styling_jig": {
+        "parting_plug": "#F97316",
+        "beard_comb": "#38BDF8",
+        "curl_rod": "#A855F7",
+    },
+}
+
+
+_VALID_PRINTER_PROFILES = {"elegoo_cc", "a1_mini", "standard"}
+
+
+def _parse_export_options(qs: Dict[str, Any]) -> tuple[bool, str]:
+    raw_mc = (qs.get("multicolor") or ["0"])[0].strip().lower()
+    multicolor = raw_mc in ("1", "true", "yes")
+    raw_printer = (qs.get("printer") or ["elegoo_cc"])[0].strip().lower()
+    printer_profile = raw_printer if raw_printer in _VALID_PRINTER_PROFILES else "elegoo_cc"
+    return multicolor, printer_profile
+
+
+def _export_3mf_compat(
+    verts: np.ndarray,
+    tris: np.ndarray,
+    model_name: str,
+    slicer_profile: Dict[str, Any],
+    parts: Dict[str, Any] | None = None,
+    mode: str | None = None,
+    multicolor: bool = False,
+    printer_profile: str = "elegoo_cc",
+) -> bytes:
+    """Call mesh_to_3mf_bytes with defensive multi-part / AMS color / printer profile detection."""
+    sig_params = inspect.signature(mesh_to_3mf_bytes).parameters
+    kwargs: Dict[str, Any] = {
+        "model_name": model_name,
+        "slicer_profile": slicer_profile,
+    }
+    if "multicolor" in sig_params:
+        kwargs["multicolor"] = bool(multicolor)
+    if "printer_profile" in sig_params:
+        kwargs["printer_profile"] = printer_profile if printer_profile in _VALID_PRINTER_PROFILES else "elegoo_cc"
+    if parts and "parts" in sig_params:
+        valid_parts = {
+            k: v for k, v in parts.items()
+            if v is not None and len(v[0]) > 0 and len(v[1]) > 0
+        }
+        if valid_parts:
+            kwargs["parts"] = valid_parts
+            if multicolor and "part_colors" in sig_params:
+                palette = MODE_PART_3MF_COLORS.get(mode or "", PART_3MF_COLORS)
+                kwargs["part_colors"] = {
+                    k: palette.get(k, PART_3MF_COLORS.get(k, "#E2E8F0"))
+                    for k in valid_parts
+                }
+    return mesh_to_3mf_bytes(verts, tris, **kwargs)
 
 
 def _pack_mesh_binary(verts: np.ndarray, tris: np.ndarray, smooth: bool = False) -> bytes:
@@ -182,18 +268,34 @@ class StudioHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json({"error": f"Unknown part {part}"}, 404)
                 return
-            self._send_bytes(_pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "ear_straps"))), "application/octet-stream")
+            self._send_bytes(_pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "ear_straps", "subject"))), "application/octet-stream")
             return
 
         if path == "/api/restyle":
             token = (qs.get("token") or [""])[0]
             droop = float((qs.get("droop") or ["1.0"])[0])
             curl = float((qs.get("curl") or ["0.65"])[0])
+            part_req = (qs.get("part") or ["styled_strands"])[0]
             item = _cache_get(token)
             if not item or "styling_ctx" not in item:
                 self._send_json({"error": "Styling context unavailable"}, 404)
                 return
             ctx = item["styling_ctx"]
+            if part_req == "ext_styled_preview" and ctx.get("ext_ctx"):
+                ectx = ctx["ext_ctx"]
+                ev, et = generate_styled_santa_strands(
+                    strand_meta=ectx["strand_meta"],
+                    strand_width=ctx["strand_width"],
+                    strand_height=ctx["strand_height"],
+                    mouth_top_z=999.0,
+                    s_max=ctx["s_max"],
+                    shift=ectx["shift"],
+                    droop=droop,
+                    curl=curl,
+                )
+                item["preview_parts"]["ext_styled_preview"] = (ev, et)
+                self._send_bytes(_pack_mesh_binary(ev, et), "application/octet-stream")
+                return
             sv, st = generate_styled_santa_strands(
                 strand_meta=ctx["strand_meta"],
                 strand_width=ctx["strand_width"],
@@ -208,8 +310,30 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_bytes(_pack_mesh_binary(sv, st), "application/octet-stream")
             return
 
+        if path == "/api/export/extension":
+            token = (qs.get("token") or [""])[0]
+            multicolor, printer_profile = _parse_export_options(qs)
+            item = _cache_get(token)
+            if item and "styling_ctx" in item and "params" in item["styling_ctx"]:
+                bp = item["styling_ctx"]["params"]
+            else:
+                bp = SantaBeardParams(enable_extension=True)
+            ext = generate_beard_extension(bp)
+            mf_bytes = _export_3mf_compat(
+                ext["verts"], ext["tris"],
+                model_name="santa_beard_extension",
+                slicer_profile=ext["stats"]["slicer_profile"],
+                parts=ext.get("parts"),
+                mode="santa_beard",
+                multicolor=multicolor,
+                printer_profile=printer_profile,
+            )
+            self._send_bytes(mf_bytes, "model/3mf", filename="santa_beard_extension.3mf")
+            return
+
         if path == "/api/export/jig":
             token = (qs.get("token") or [""])[0]
+            multicolor, printer_profile = _parse_export_options(qs)
             item = _cache_get(token)
             mw, mh = 21.0, 24.0
             if item and "styling_ctx" in item and "params" in item["styling_ctx"]:
@@ -217,10 +341,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                 mw = bp.mouth_half_width
                 mh = max(16.0, bp.mouth_top_z - bp.mouth_bottom_z)
             jig = generate_styling_jig_kit(mouth_half_width=mw, mouth_height=mh)
-            mf_bytes = mesh_to_3mf_bytes(
+            mf_bytes = _export_3mf_compat(
                 jig["verts"], jig["tris"],
                 model_name="santa_beard_styling_jig",
                 slicer_profile=jig["stats"]["slicer_profile"],
+                parts=jig.get("parts"),
+                mode="styling_jig",
+                multicolor=multicolor,
+                printer_profile=printer_profile,
             )
             self._send_bytes(mf_bytes, "model/3mf", filename="santa_beard_styling_jig.3mf")
             return
@@ -241,7 +369,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path == "/api/export/stl":
             token = (qs.get("token") or [""])[0]
             name = (qs.get("name") or ["bridge_strand_model"])[0]
-            safe_name = "".join(c for c in name if c.isalnum() or c in ("-", "_")) or "model"
+            safe_name = "".join(c for c in name if c.isalnum() or c in ("-", "_", ".")).strip(".") or "model"
+            while ".." in safe_name:
+                safe_name = safe_name.replace("..", ".")
             item = _cache_get(token)
             if not item:
                 self._send_json({"error": "Model token expired"}, 404)
@@ -253,15 +383,22 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path == "/api/export/3mf":
             token = (qs.get("token") or [""])[0]
             name = (qs.get("name") or ["bridge_strand_model"])[0]
-            safe_name = "".join(c for c in name if c.isalnum() or c in ("-", "_")) or "model"
+            multicolor, printer_profile = _parse_export_options(qs)
+            safe_name = "".join(c for c in name if c.isalnum() or c in ("-", "_", ".")).strip(".") or "model"
+            while ".." in safe_name:
+                safe_name = safe_name.replace("..", ".")
             item = _cache_get(token)
             if not item:
                 self._send_json({"error": "Model token expired"}, 404)
                 return
-            mf_bytes = mesh_to_3mf_bytes(
+            mf_bytes = _export_3mf_compat(
                 item["verts"], item["tris"],
                 model_name=safe_name,
                 slicer_profile=item["stats"].get("slicer_profile", {}),
+                parts=item.get("parts"),
+                mode=item["stats"].get("mode"),
+                multicolor=multicolor,
+                printer_profile=printer_profile,
             )
             self._send_bytes(mf_bytes, "model/3mf", filename=f"{safe_name}.3mf")
             return

@@ -905,6 +905,7 @@
         <button class="btn-export-stl" onclick="exportFile('stl')">导出 .STL</button>
         <button class="btn-export-stl" id="exportJigBtn" onclick="exportJig()">定型治具 .3MF</button>
       </div>
+      <button class="btn-export-stl" id="exportHooksBtn" onclick="exportEarHooks()">可打印挂耳钩 .3MF</button>
       <button class="btn-export-stl" id="exportExtBtn" onclick="exportExtension()" style="display:none;">下巴加长片 .3MF</button>
     </div>
 
@@ -928,7 +929,7 @@
     <div class="guide-grid">
       <div class="guide-box">
         <h4>固定佩戴</h4>
-        两侧鬓角顶角有加厚耳挂孔，周围 6 mm 留空无发丝遮挡。穿入口罩松紧带或 2 mm 弹力绳挂耳即可；如需剧烈活动，可改用长松紧带绕至后脑勺。
+        两侧鬓角顶角有加厚耳挂孔。可导出「可打印挂耳钩 .3MF」平放免支撑打印（约 7 分钟），分瓣弹性卡扣从内向外卡入圆孔即可挂耳旋转贴合；也可用口罩松紧带。
       </div>
       <div class="guide-box">
         <h4>亲肤贴合</h4>
@@ -937,12 +938,12 @@
     </div>
 
     <div class="step-list">
-      <div class="step-item"><strong>1. 剪除牺牲墙</strong> — 打印完成后，用剪刀或水口钳贴着最外层 0.65 mm 薄墙内壁分段剪除，避免硬扯伤到细丝。</div>
+      <div class="step-item"><strong>1. 掰除牺牲墙</strong> — 打印完成后，沿 0.46 mm 三片式薄墙接缝轻掰分段拆下，避免硬扯伤到细丝。</div>
       <div class="step-item"><strong>2. 卡入分流塞</strong> — 将治具中的嘴部塞块从内侧卡进嘴洞，倒 V 脊对准人中，防止热水塑形时上唇胡须下塌封口。</div>
       <div class="step-item"><strong>3. 70°C 热水浸 3 秒</strong> — 用 68–75°C 热水整副浸入 3 秒，物理控温不会融化粘连，细丝受热均匀。</div>
       <div class="step-item"><strong>4. 分缝与顺毛</strong> — 趁热沿分流塞 V 脊将上唇胡须向两侧轻抹展开，再用宽齿梳从上往下贴弧轻梳 2–3 次。</div>
       <div class="step-item"><strong>5. 卷尾与冷水定型</strong> — 下巴发尾轻绕 Ø12 mm 卷毛棒 2 秒，随后整副过冷水 5 秒锁定形状，取下塞块穿耳绳即可。</div>
-      <div class="step-item"><strong>可选 · 加长片拼装</strong> — 单独打印加长片并剪墙定型后，将顶边 3 个卡榫向上推入主胡须下巴底边的暗槽卡紧即可。</div>
+      <div class="step-item"><strong>可选 · 加长片贴合组装</strong> — 单独打印加长片并剪墙定型后，将顶边光滑的内侧搭接背板紧贴在主胡须下巴内壁（无脆弱卡脚、主胡须无开槽）；可贴一条双面纳米胶/魔术贴（随时可拆换短胡子），或涂少许热熔胶/502 永久粘牢。</div>
     </div>
   </div>
 </div>
@@ -969,8 +970,10 @@ const PART_COLORS = {
   ext_spine_preview: [0.82, 0.85, 0.89],
   ext_strands_preview: [0.86, 0.56, 0.42],
   ext_styled_preview: [0.93, 0.94, 0.96],
-  mannequin_head: [0.82, 0.69, 0.60],
-  ear_straps: [0.78, 0.30, 0.24],
+  mannequin_head: [0.56, 0.58, 0.62],
+  santa_hat_red: [0.68, 0.16, 0.16],
+  santa_hat_trim: [0.94, 0.93, 0.90],
+  ear_straps: [0.76, 0.29, 0.20],
   sacrificial_wall: [0.78, 0.63, 0.34],
   parting_plug: [0.88, 0.51, 0.26],
   beard_comb: [0.37, 0.63, 0.83],
@@ -988,7 +991,9 @@ const PART_LABELS = {
   ext_strands_preview: "加长片细丝",
   ext_styled_preview: "加长片定型",
   mannequin_head: "参考头模",
-  ear_straps: "挂耳绳示意",
+  santa_hat_red: "圣诞帽",
+  santa_hat_trim: "帽檐毛球",
+  ear_straps: "可打印挂耳钩",
   sacrificial_wall: "牺牲墙（待剪除）",
   parting_plug: "分流塞",
   beard_comb: "宽齿梳",
@@ -1024,7 +1029,7 @@ const SCHEMAS = {
         { k: "xy_pitch_inner", label: "内弧丝距 (mm)", type: "range", min: 1.80, max: 3.80, step: 0.10, def: 2.40 },
         { k: "stagger_layers", label: "奇偶层错位", type: "bool", def: true },
         { k: "mustache_dense", label: "上唇加密", type: "bool", def: true },
-        { k: "sacrificial_wall_thickness", label: "牺牲墙厚度 (mm)", type: "range", min: 0.55, max: 1.20, step: 0.05, def: 0.65 },
+        { k: "sacrificial_wall_thickness", label: "牺牲墙厚度 (mm)", type: "range", min: 0.42, max: 1.20, step: 0.02, def: 0.46 },
         { k: "sacrificial_foot_brim", label: "牺牲墙底脚", type: "bool", def: true },
       ],
     },
@@ -1363,8 +1368,10 @@ const PART_MATERIALS = {
   ext_spine_preview:   { spec: 0.26, shine: 34, rim: 0.16, alpha: 1.0 },
   ext_strands_preview: { spec: 0.34, shine: 44, rim: 0.16, alpha: 1.0 },
   ext_styled_preview:  { spec: 0.32, shine: 40, rim: 0.22, alpha: 1.0 },
-  mannequin_head:   { spec: 0.14, shine: 20, rim: 0.12, alpha: 1.0 },
-  ear_straps:       { spec: 0.20, shine: 24, rim: 0.10, alpha: 1.0 },
+  mannequin_head:   { spec: 0.08, shine: 14, rim: 0.16, alpha: 1.0 },
+  santa_hat_red:    { spec: 0.06, shine: 10, rim: 0.14, alpha: 1.0 },
+  santa_hat_trim:   { spec: 0.05, shine: 8,  rim: 0.18, alpha: 1.0 },
+  ear_straps:       { spec: 0.28, shine: 32, rim: 0.14, alpha: 1.0 },
   sacrificial_wall: { spec: 0.46, shine: 52, rim: 0.32, alpha: 0.46 },
   subject:          { spec: 0.36, shine: 44, rim: 0.18, alpha: 1.0 },
   frame:            { spec: 0.28, shine: 36, rim: 0.14, alpha: 1.0 },
@@ -1567,17 +1574,26 @@ function setCameraPreset(preset) {
     if (viewStage === "jig") {
       animateCameraTo(-0.35, 0.72, 235, [0, 0, 6]);
     } else if (showMannequinHead && hasHeadPreview) {
-      animateCameraTo(2.45, 0.12, 420, [0, -24, 86]);
+      animateCameraTo(2.50, 0.08, 560, [0, -18, 128]);
     } else {
       animateCameraTo(-0.65, 0.42, Math.max(150, Math.hypot(sz[0], sz[1], sz[2]) * 1.45), [0, 0, zMid]);
     }
     return;
   }
   if (preset === "front") {
-    if (isSanta) animateCameraTo(Math.PI, 0.14, baseDist, [0, 0, zMid]);
-    else animateCameraTo(0, 0.62, baseDist, [0, 0, zMid]);
+    if (isSanta && showMannequinHead && hasHeadPreview) {
+      animateCameraTo(Math.PI, 0.08, 600, [0, -16, 132]);
+    } else if (isSanta) {
+      animateCameraTo(Math.PI, 0.14, baseDist, [0, 0, zMid]);
+    } else {
+      animateCameraTo(0, 0.62, baseDist, [0, 0, zMid]);
+    }
   } else if (preset === "side") {
-    animateCameraTo(Math.PI * 0.5, 0.16, baseDist, [0, 0, zMid]);
+    if (isSanta && showMannequinHead && hasHeadPreview) {
+      animateCameraTo(Math.PI * 0.5, 0.08, 560, [0, -16, 128]);
+    } else {
+      animateCameraTo(Math.PI * 0.5, 0.16, baseDist, [0, 0, zMid]);
+    }
   } else if (preset === "inner") {
     if (isSanta) {
       // Smooth closeup aimed right at the concave mouth cutout inner wall & ear-front wrap!
@@ -1718,10 +1734,10 @@ function frameCameraForHead(withHead) {
   if (!currentStats) return;
   const sz = currentStats.bbox_mm;
   if (withHead && hasHeadPreview) {
-    camTarget = [0, -24, 86];
-    camDist = 420;
-    camYaw = 2.45;
-    camPitch = 0.12;
+    camTarget = [0, -16, 128];
+    camDist = 560;
+    camYaw = 2.50;
+    camPitch = 0.08;
   } else {
     camTarget = [0, 0, sz[2] * 0.48];
     camDist = Math.max(150, Math.hypot(sz[0], sz[1], sz[2]) * 1.45);
@@ -1735,14 +1751,15 @@ function renderLegend() {
   legend.innerHTML = "";
   for (const m of meshBuffers) {
     if (!m.count || !isPartVisible(m.name)) continue;
+    if (m.name === "santa_hat_trim") continue; // keep legend compact
     const col = getPartRenderColor(m.name);
     const css = `rgb(${Math.round(col[0]*255)},${Math.round(col[1]*255)},${Math.round(col[2]*255)})`;
     legend.innerHTML += `<span><i class="dot" style="background:${css}"></i>${PART_LABELS[m.name] || m.name}</span>`;
   }
   if (showBedGrid && viewStage !== "styled") {
-    legend.innerHTML += `<span class="legend-sep"></span>`
+    legend.innerHTML += `<span class="plate-group" style="display:inline-flex;align-items:center;gap:8px;padding-left:8px;border-left:1px solid var(--border-strong);">`
       + `<span class="plate-chip"><i class="plate-line" style="background:#5a9e7d"></i>180mm</span>`
-      + `<span class="plate-chip"><i class="plate-line" style="background:#5e8cbd"></i>256mm</span>`;
+      + `<span class="plate-chip"><i class="plate-line" style="background:#5e8cbd"></i>256mm</span></span>`;
   }
 }
 
@@ -1750,7 +1767,7 @@ function isPartVisible(name) {
   const isJigPart = (name === "parting_plug" || name === "beard_comb" || name === "curl_rod");
   if (viewStage === "jig") return isJigPart;
   if (isJigPart) return false;
-  if (name === "mannequin_head" || name === "ear_straps") return showMannequinHead;
+  if (name === "mannequin_head" || name === "santa_hat_red" || name === "santa_hat_trim" || name === "ear_straps") return showMannequinHead;
   if (name === "sacrificial_wall") return viewStage === "print";
   if (name === "strands") return viewStage !== "styled" || !hasStyledPreview;
   if (name === "styled_strands") return viewStage === "styled" && hasStyledPreview;
@@ -1762,6 +1779,7 @@ function isPartVisible(name) {
 
 function getPartRenderColor(name) {
   if (viewStage === "styled" && name === "inner_mask") return [0.96, 0.97, 0.99];
+  if (showMannequinHead && name === "strands") return [0.95, 0.96, 0.97];
   if (currentMode === "grass_grid") {
     if (name === "strands") return [0.24, 0.84, 0.40];
     if (name === "base") return [0.16, 0.56, 0.28];
@@ -2434,6 +2452,11 @@ async function generateNow() {
     document.getElementById("toggleHeadBtn").style.display = hasHeadPreview ? "inline-block" : "none";
     document.getElementById("openGuideBtn").style.display = isSanta ? "inline-block" : "none";
     document.getElementById("exportJigBtn").style.display = isSanta ? "block" : "none";
+    const hooksBtn = document.getElementById("exportHooksBtn");
+    if (hooksBtn) {
+      const hasHoles = !!(data.stats.params && data.stats.params.strap_holes);
+      hooksBtn.style.display = (isSanta && hasHoles) ? "block" : "none";
+    }
     const extBtn = document.getElementById("exportExtBtn");
     if (extBtn) {
       const extSt = data.stats.extension_stats;
@@ -2650,6 +2673,30 @@ async function exportFile(fmt) {
     ? `&multicolor=${multicolor ? "1" : "0"}&printer=${encodeURIComponent(printer)}`
     : "";
   window.location.href = `/api/export/${fmt}?token=${encodeURIComponent(currentToken)}&name=${encodeURIComponent(name)}${extra}`;
+}
+
+async function exportEarHooks() {
+  if (!currentToken) return;
+  const { multicolor, printer } = getExportOptions();
+  if (runtimeMode === "wasm") {
+    setLoadingText("正在打包导出可打印挂耳钩 .3MF…");
+    document.getElementById("loadingOverlay").classList.add("show");
+    try {
+      const buf = await callPyWorker("export_ear_hooks", {
+        token: currentToken,
+        fmt: "3mf",
+        multicolor,
+        printer_profile: printer,
+      });
+      triggerBlobDownload(buf, "santa_beard_ear_hooks.3mf", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
+    } catch (e) {
+      showErrorCard("导出挂耳钩失败：" + (e.message || e), "导出失败");
+    } finally {
+      document.getElementById("loadingOverlay").classList.remove("show");
+    }
+    return;
+  }
+  window.location.href = `/api/export/ear_hooks?token=${encodeURIComponent(currentToken)}&multicolor=${multicolor ? "1" : "0"}&printer=${encodeURIComponent(printer)}`;
 }
 
 async function exportJig() {

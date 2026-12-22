@@ -14,6 +14,7 @@ const CORE_FILES = [
   "mesh_utils.py",
   "head_and_styling.py",
   "styling_jig.py",
+  "ear_hook.py",
   "santa_beard.py",
   "beard_extension.py",
   "grass_grid.py",
@@ -21,6 +22,7 @@ const CORE_FILES = [
   "exporter_3mf.py",
   "profile_elegoo_cc2_04.json",
   "profile_bambu_a1m_04.json",
+  "head_scan.bin",
 ];
 
 let pyodide = null;
@@ -62,8 +64,13 @@ async function initEngine() {
     await Promise.all(CORE_FILES.map(async (fname) => {
       const resp = await fetch(base + "core/" + fname, { cache: "no-cache" });
       if (!resp.ok) throw new Error("Failed to load core/" + fname + " (" + resp.status + ")");
-      const text = await resp.text();
-      py.FS.writeFile("/home/pyodide/core/" + fname, text);
+      if (fname.endsWith(".bin")) {
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        py.FS.writeFile("/home/pyodide/core/" + fname, buf);
+      } else {
+        const text = await resp.text();
+        py.FS.writeFile("/home/pyodide/core/" + fname, text);
+      }
       loadedCount += 1;
       const pct = 78 + Math.round((loadedCount / CORE_FILES.length) * 14);
       reportProgress(`正在装载 3D 内核模块 (${loadedCount}/${CORE_FILES.length})...`, pct);
@@ -82,6 +89,7 @@ from core.santa_beard import SantaBeardParams, generate_santa_beard
 from core.beard_extension import generate_beard_extension
 from core.head_and_styling import generate_styled_santa_strands
 from core.styling_jig import generate_styling_jig_kit
+from core.ear_hook import generate_ear_hook_kit
 from core.grass_grid import GrassGridParams, generate_grass_grid
 from core.suspended_scene import SuspendedSceneParams, generate_suspended_scene
 from core.mesh_utils import mesh_to_stl_bytes, slice_mesh_segments
@@ -153,6 +161,10 @@ MODE_PART_3MF_COLORS = {
         "parting_plug": "#F97316",
         "beard_comb": "#38BDF8",
         "curl_rod": "#A855F7",
+    },
+    "ear_hooks": {
+        "ear_hook_right": "#C84B31",
+        "ear_hook_left": "#C84B31",
     },
 }
 
@@ -280,7 +292,7 @@ def api_mesh(token, part):
         v, t = item["preview_parts"][part]
     else:
         raise KeyError(f"Unknown part: {part}")
-    return _pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "ear_straps", "subject")))
+    return _pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "santa_hat_red", "santa_hat_trim", "ear_straps", "subject")))
 
 def api_restyle(token, droop, curl, part="styled_strands"):
     item = MODEL_CACHE.get(token)
@@ -357,6 +369,27 @@ def api_export(token, fmt, name, multicolor=False, printer_profile="elegoo_cc"):
         slicer_profile=item["stats"].get("slicer_profile", {}),
         parts=item.get("parts"),
         mode=item.get("mode") or item["stats"].get("mode"),
+        multicolor=multicolor,
+        printer_profile=printer_profile,
+    )
+
+def api_export_ear_hooks(token, fmt, multicolor=False, printer_profile="elegoo_cc"):
+    jw, hr, wt = 136.0, 2.80, 2.00
+    item = MODEL_CACHE.get(token)
+    if item:
+        pdict = item.get("stats", {}).get("params", {})
+        jw = float(pdict.get("jaw_width", 136.0))
+        hr = float(pdict.get("strap_hole_radius", 2.80))
+        wt = float(pdict.get("inner_wall_thickness", 2.00))
+    hooks = generate_ear_hook_kit(jaw_width=jw, strap_hole_radius=hr, inner_wall_thickness=wt)
+    if fmt == "stl":
+        return mesh_to_stl_bytes(hooks["verts"], hooks["tris"], header_text="Santa Beard Printable Ear Hooks")
+    return _export_3mf_compat(
+        hooks["verts"], hooks["tris"],
+        model_name="santa_beard_ear_hooks",
+        slicer_profile=hooks["stats"]["slicer_profile"],
+        parts=hooks.get("parts"),
+        mode="ear_hooks",
         multicolor=multicolor,
         printer_profile=printer_profile,
     )
@@ -439,6 +472,12 @@ self.onmessage = async (ev) => {
     } else if (action === "export") {
       const fn = py.globals.get("api_export");
       const res = fn(args.token, args.fmt, args.name, !!args.multicolor, args.printer_profile || "elegoo_cc");
+      fn.destroy();
+      const buf = pyBytesToArrayBuffer(res);
+      self.postMessage({ id, ok: true, result: buf }, [buf]);
+    } else if (action === "export_ear_hooks") {
+      const fn = py.globals.get("api_export_ear_hooks");
+      const res = fn(args.token, args.fmt || "3mf", !!args.multicolor, args.printer_profile || "elegoo_cc");
       fn.destroy();
       const buf = pyBytesToArrayBuffer(res);
       self.postMessage({ id, ok: true, result: buf }, [buf]);

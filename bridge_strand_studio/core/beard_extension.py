@@ -1,22 +1,21 @@
 """
-Snap-Fit Chin Beard Extension Curtain (可单独打印、免胶水卡扣组装的下巴加长胡须片).
+Flush-Lap Overlap Chin Beard Extension Curtain (可单独打印、大面积内侧贴合的下巴加长胡须片).
 
-Solves the two biggest physical limits of single-piece FDM bridge-hair Santa beards:
-1. Breaks past the ~45-50mm single-piece bridging limit by printing a dedicated lower chin tier
-   flat on the bed (fits even 180x180mm A1 mini!) with 40-78mm lush chest-length strands.
-2. Fills the hollow underside chin gap right below Z=0 with a sculpted 22mm curved inner chin
-   skirt + smooth 0.55mm skin-comfort bevel, creating a volumetric 2-tier Santa waterfall beard!
-
-Assembly (100% support-free, zero glue required):
-- Three vertical snap-tabs (9.4mm wide, 0.30mm clearance per side, 0.80mm top roof clearance)
-  rise from the top edge of the extension spine and slide straight UP into the three matching
-  45-deg self-supporting Gothic-roof slots cut into the main beard's Z=0 chin rim.
+Replaces fragile thin vertical snap-prongs (which break easily along FDM Z-layer lines) with a
+clean, rock-solid, zero-breakage **12mm × ~88-100mm Curved Flush-Lap Overlap Tongue**:
+1. Main beard stays 100% smooth & un-notched along Z=0 (no ugly slots, no weak thin bridges!).
+2. Extension top steps smoothly inward via a 45-deg self-supporting bevel to nest flush behind
+   the main beard's inner chin wall (~1,000 mm² mating surface!).
+3. Zero printer-tolerance headaches, zero Z-layer bending breakage:
+   - Removable: stick one strip of double-sided nano tape / 3M tape / Velcro dot on the flap!
+   - Permanent: a few drops of hot glue / CA glue across the wide lap joint (rock-solid!).
+4. Fits even 180×180mm Bambu A1 mini, 100% support-free FDM print!
 """
 from __future__ import annotations
 import math
 from typing import Dict, Any, List, Tuple
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, Point
 from shapely.prepared import prep
 
 from .mesh_utils import (
@@ -30,54 +29,41 @@ from .mesh_utils import (
 from .head_and_styling import generate_styled_santa_strands
 
 EXT_SPINE_HEIGHT = 22.0
-SLOT_WIDTH = 10.0
-SLOT_SIDE_H = 6.5
-TAB_CLEARANCE_SIDE = 0.30
-TAB_CLEARANCE_TOP = 0.80
+LAP_OVERLAP_HEIGHT = 12.0   # Smooth inner curved backing tongue nesting behind main beard Z=0..12mm
+LAP_THICKNESS = 1.60        # Sturdy yet slim against chin
+LAP_SIDE_INSET = 4.0        # Slightly narrower than main skirt so edges hide neatly behind cheeks
+LAP_STEP_H = 2.0            # Exact 45-deg radial step ramp (100% support-free!)
+
+# Backwards-compat constants for any diagnostics inspecting extension stats
+SLOT_WIDTH = 0.0
+SLOT_SIDE_H = 0.0
+TAB_CLEARANCE_SIDE = 0.0
+TAB_CLEARANCE_TOP = 0.0
 
 
 def get_extension_slot_layout(p: Any, s_max: float) -> Tuple[float, List[float]]:
-    """
-    Compute the exact shared arc half-span and 3 snap-slot center s-coordinates
-    used by both santa_beard.py (slots) and beard_extension.py (tabs).
-    """
+    """Compute the shared curved arc half-span for the chin beard extension."""
     eff_sb_top = min(float(p.sideburn_top_z), float(p.total_height) - 10.0)
     z_sb_bot = max(0.0, min(float(p.sideburn_bottom_z), eff_sb_top - 18.0))
     s_flat = max(24.0, float(s_max) - z_sb_bot * 0.90)
     ext_s_half = min(s_flat - 4.0, 50.0)
-    s_side = round(ext_s_half * 0.62, 1)
-    return float(ext_s_half), [-s_side, 0.0, s_side]
+    return float(ext_s_half), []
 
 
 def build_extension_slot_polys(p: Any, s_max: float) -> List[Polygon]:
     """
-    Build the 3 self-supporting 45-deg Gothic-roof slot polygons in (s, z) coordinates
-    to subtract from the main beard's bottom Z=0 chin rim.
+    Flush-lap design requires NO slots cut into the main beard!
+    Main beard keeps a 100% smooth, continuous, un-notched chin bottom rim.
     """
-    _, centers = get_extension_slot_layout(p, s_max)
-    hw = SLOT_WIDTH * 0.5
-    z_roof_top = SLOT_SIDE_H + hw  # Exact 45-deg overhang -> 100% support-free!
-    polys: List[Polygon] = []
-    for cx in centers:
-        pts = [
-            (cx - hw, -0.5),
-            (cx + hw, -0.5),
-            (cx + hw, SLOT_SIDE_H),
-            (cx, z_roof_top),
-            (cx - hw, SLOT_SIDE_H),
-        ]
-        polys.append(Polygon(pts).buffer(0))
-    return polys
+    return []
 
 
 def _build_extension_spine_polygon(p: Any, s_max: float) -> Polygon:
     """
-    Build the 2D unwrapped extension chin-skirt polygon in (s, z) coordinates:
-    - Rounded lower chin corners sitting flat on Z=0 for 100% support-free printing.
-    - 3 vertical snap-tabs rising cleanly from Z=EXT_SPINE_HEIGHT with exact 0.30mm side
-      clearance and 0.80mm roof clearance against the main beard's bottom chin slots!
+    Lower beard skirt polygon (Z=0..EXT_SPINE_HEIGHT) with smooth rounded bottom chin corners,
+    sitting flat on Z=0 for 100% support-free printing.
     """
-    ext_s_half, centers = get_extension_slot_layout(p, s_max)
+    ext_s_half, _ = get_extension_slot_layout(p, s_max)
     h = EXT_SPINE_HEIGHT
     r_bot = 5.0
 
@@ -85,37 +71,124 @@ def _build_extension_spine_polygon(p: Any, s_max: float) -> Polygon:
         (-ext_s_half + r_bot, 0.0),
         (ext_s_half - r_bot, 0.0),
     ]
-    # Smooth rounded bottom-right chin corner
     for k in range(1, 13):
         ang = -0.5 * math.pi + 0.5 * math.pi * (k / 12.0)
         pts.append((ext_s_half - r_bot + r_bot * math.cos(ang), r_bot + r_bot * math.sin(ang)))
     pts.append((ext_s_half, h))
     pts.append((-ext_s_half, h))
-    # Smooth rounded bottom-left chin corner
     for k in range(1, 12):
         ang = math.pi + 0.5 * math.pi * (k / 12.0)
         pts.append((-ext_s_half + r_bot + r_bot * math.cos(ang), r_bot + r_bot * math.sin(ang)))
 
     poly = Polygon(pts).buffer(0)
-
-    # Add 3 vertical snap-fit tabs rising from top edge (Z=h .. h+10.7mm)
-    tab_hw = SLOT_WIDTH * 0.5 - TAB_CLEARANCE_SIDE
-    tab_side_h = max(3.5, SLOT_SIDE_H - 0.2)
-    tab_peak_h = SLOT_SIDE_H + SLOT_WIDTH * 0.5 - TAB_CLEARANCE_TOP
-    for cx in centers:
-        t_pts = [
-            (cx - tab_hw, h - 0.6),
-            (cx + tab_hw, h - 0.6),
-            (cx + tab_hw, h + tab_side_h),
-            (cx, h + tab_peak_h),
-            (cx - tab_hw, h + tab_side_h),
-        ]
-        poly = poly.union(Polygon(t_pts).buffer(0))
-
     poly = poly.simplify(0.015, preserve_topology=True).buffer(0)
     if poly.geom_type == "MultiPolygon":
         poly = max(poly.geoms, key=lambda g: g.area)
     return poly
+
+
+def _build_curved_lap_tongue(
+    curve: Any,
+    ext_s_half: float,
+    inner_wall_t: float,
+    z_base: float = EXT_SPINE_HEIGHT,
+    lap_h: float = LAP_OVERLAP_HEIGHT,
+    lap_t: float = LAP_THICKNESS,
+    step_h: float = LAP_STEP_H,
+    n_arc: int = 48,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Build a watertight curved flush-lap overlap tongue rising from the top inner rim of the
+    extension skirt (Z=z_base-0.8 .. z_base+lap_h):
+    - Smooth 45-deg self-supporting inward transition steps cleanly behind the main beard's
+      inner skin-facing wall (nested with 0.15mm micro-clearance for tape/glue!).
+    - Top corners softly chamfered so nothing sharp ever presses against the chin.
+    - Outer mating face sits flat and continuous (~1,000 mm² bonding area for double-sided
+      nano tape, Velcro dot, hot glue, or CA glue!).
+    """
+    s_half = max(18.0, ext_s_half - LAP_SIDE_INSET)
+    s_vals = np.linspace(-s_half, s_half, n_arc)
+    rx, ry, nx, ny = curve.eval_s(s_vals)
+
+    # Radial offset profile (inner face, outer face) relative to curve r(s) (main beard = [0, inner_wall_t])
+    # Nest extension lap cleanly behind main beard's inner face (x <= -0.15mm):
+    gap = 0.15
+    d_out_top = -gap
+    d_in_top = d_out_top - lap_t
+
+    # Z stations from slightly embedded inside skirt top up to rounded top of lap tongue
+    levels = [
+        # (z, d_in, d_out, side_inset_mm)
+        (z_base - 0.8, 0.0, inner_wall_t, 0.0),                         # Fused cleanly inside skirt top
+        (z_base, 0.0, inner_wall_t, 0.0),                               # Exact seam line
+        (z_base + step_h, d_in_top, d_out_top, 0.25),                   # Exact 45-deg inward ramp (support-free!)
+        (z_base + lap_h - 1.8, d_in_top, d_out_top, 0.25),              # Wide flat mating face
+        (z_base + lap_h, d_in_top + 0.35, d_out_top - 0.35, 2.2),       # Soft top-edge comfort chamfer!
+    ]
+
+    # Build closed ring at every Z station (front/outer arc forward, back/inner arc reversed -> CCW outward!)
+    rings: List[np.ndarray] = []
+    for zz, d_in, d_out, s_in in levels:
+        s_lo = -s_half + s_in
+        s_hi = s_half - s_in
+        sv = np.linspace(s_lo, s_hi, n_arc)
+        ax, ay, anx, any_ = curve.eval_s(sv)
+        outer = np.column_stack([ax + d_out * anx, ay + d_out * any_, np.full(n_arc, zz)])
+        inner = np.column_stack([ax + d_in * anx, ay + d_in * any_, np.full(n_arc, zz)])
+        ring = np.vstack([outer, inner[::-1]])
+        rings.append(ring)
+
+    # Check winding of bottom ring in XY (ensure CCW so side normals point outward!)
+    xy0 = rings[0][:, :2]
+    area2 = float(np.sum(xy0[:, 0] * np.roll(xy0[:, 1], -1) - np.roll(xy0[:, 0], -1) * xy0[:, 1]))
+    if area2 < 0:
+        rings = [r[::-1] for r in rings]
+
+    m = len(rings[0])  # 2 * n_arc
+    verts_list = list(rings)
+    tris: List[List[int]] = []
+
+    # Side walls across all 5 Z stations
+    for r_idx in range(len(rings) - 1):
+        b0 = r_idx * m
+        b1 = (r_idx + 1) * m
+        for i in range(m):
+            j = (i + 1) % m
+            tris.append([b0 + i, b0 + j, b1 + j])
+            tris.append([b0 + i, b1 + j, b1 + i])
+
+    # Station-paired quad caps (bottom -Z, top +Z) — NEVER centroid fan across concave curve!
+    def _cap_strip(base: int, outward_up: bool):
+        # Remember if area2 < 0 we reversed each ring
+        for i in range(n_arc - 1):
+            if area2 >= 0:
+                o0 = base + i
+                o1 = base + i + 1
+                in0 = base + (m - 1 - i)
+                in1 = base + (m - 1 - (i + 1))
+            else:
+                # Reversed order: inner[0..n-1] first, outer[n-1..0] second
+                in0 = base + (n_arc - 1 - i)
+                in1 = base + (n_arc - 1 - (i + 1))
+                o0 = base + n_arc + i
+                o1 = base + n_arc + i + 1
+            if outward_up:
+                tris.append([o0, o1, in1])
+                tris.append([o0, in1, in0])
+            else:
+                tris.append([o0, in1, o1])
+                tris.append([o0, in0, in1])
+
+    _cap_strip(0, outward_up=False)
+    _cap_strip((len(rings) - 1) * m, outward_up=True)
+
+    verts = np.vstack(verts_list).astype(np.float64)
+    tris_arr = np.array(tris, dtype=np.int32)
+    # Guarantee positive outward signed volume!
+    v0, v1, v2 = verts[tris_arr[:, 0]], verts[tris_arr[:, 1]], verts[tris_arr[:, 2]]
+    if float(np.sum(v0 * np.cross(v1, v2)) / 6.0) < 0:
+        tris_arr = tris_arr[:, [0, 2, 1]]
+    return verts, tris_arr
 
 
 def generate_beard_extension(
@@ -124,7 +197,7 @@ def generate_beard_extension(
 ) -> Dict[str, Any]:
     """
     Generate the standalone printable Chin Beard Extension piece (flat on Z=0, ready for .3MF/.STL)
-    AND optionally the assembled preview meshes aligned directly beneath the main beard's Z=0 rim.
+    with a sturdy curved inner flush-lap overlap tongue (~1,000 mm² bonding surface!).
     """
     from .santa_beard import EllipticalJawCurve, _extrude_polygon_along_curve, _ray_intersect_polyline
 
@@ -134,13 +207,23 @@ def generate_beard_extension(
     ext_len = float(max(36.0, min(82.0, getattr(p, "extension_length", 58.0))))
 
     curve = EllipticalJawCurve(p.jaw_width, p.jaw_depth, p.wrap_angle_deg)
-    ext_s_half, tab_centers = get_extension_slot_layout(p, curve.s_max)
+    ext_s_half, _ = get_extension_slot_layout(p, curve.s_max)
     spine_poly = _build_extension_spine_polygon(p, curve.s_max)
-    spine_v, spine_t = _extrude_polygon_along_curve(
+    base_v, base_t = _extrude_polygon_along_curve(
         spine_poly, curve, p.inner_wall_thickness, strip_step_mm=2.2, comfort_bevel=p.comfort_edge_bevel
     )
+    lap_v, lap_t = _build_curved_lap_tongue(
+        curve=curve,
+        ext_s_half=ext_s_half,
+        inner_wall_t=float(p.inner_wall_thickness),
+        z_base=EXT_SPINE_HEIGHT,
+        lap_h=LAP_OVERLAP_HEIGHT,
+        lap_t=LAP_THICKNESS,
+        step_h=LAP_STEP_H,
+    )
+    spine_v, spine_t = merge_meshes([(base_v, base_t), (lap_v, lap_t)])
 
-    # Strand root zone stays strictly inside spine body (never enters snap-tabs!)
+    # Strand root zone stays strictly inside lower skirt (never enters overlap tongue!)
     root_zone = spine_poly.buffer(-1.2).intersection(
         Polygon([
             (-ext_s_half, 0.5),
@@ -151,13 +234,12 @@ def generate_beard_extension(
     )
     root_prep = prep(root_zone)
 
-    # 2. Curved sacrificial wall hugging the extension arc (slightly wider than spine so end strands anchor!)
+    # 2. Curved sacrificial wall hugging the extension arc
     phi_half = abs(float(curve.phi_from_s(ext_s_half)))
     sac_phi_half = min(math.radians(90.0), phi_half + math.radians(3.5))
     sac_phis = np.linspace(-sac_phi_half, sac_phi_half, 100)
     sx, sy, snx, sny = curve.eval_phi(sac_phis)
 
-    # Gentle tapered length profile: longest at chin center, slightly tapered toward side cheeks
     u = np.minimum(1.0, np.abs(sac_phis) / max(sac_phi_half, 1e-4))
     ext_lens = ext_len * (0.80 + 0.20 * (0.5 * (1.0 + np.cos(math.pi * u))))
     sac_offset = p.inner_wall_thickness + ext_lens
@@ -170,7 +252,7 @@ def generate_beard_extension(
         sac_n = -sac_n
     sac_out_xy = sac_in_xy + p.sacrificial_wall_thickness * sac_n
 
-    sac_top_z = snap_to_layer(EXT_SPINE_HEIGHT + 1.2, lh)
+    sac_top_z = snap_to_layer(EXT_SPINE_HEIGHT + 0.6, lh)
     sac_wall_v, sac_wall_t = make_curved_strip_wall(sac_in_xy, sac_out_xy, 0.0, sac_top_z, closed=False)
     sac_parts = [(sac_wall_v, sac_wall_t)]
     if p.sacrificial_foot_brim and p.sacrificial_foot_width > 0.5:
@@ -180,9 +262,9 @@ def generate_beard_extension(
         sac_parts.append((foot_v, foot_t))
     sac_v, sac_t = merge_meshes(sac_parts)
 
-    # 3. Ultra-long chest-beard bridge strands (guaranteed >=0.9mm sealed inner skin wall!)
+    # 3. Ultra-long chest-beard bridge strands
     embed_in = min(1.0, p.inner_wall_thickness - 0.9)
-    embed_out = min(0.35, p.sacrificial_wall_thickness * 0.55)
+    embed_out = min(0.20, p.sacrificial_wall_thickness * 0.45)
     z_start = snap_to_layer(1.4, lh)
     z_end = snap_to_layer(EXT_SPINE_HEIGHT - 1.4, lh)
     z_levels: List[float] = []
@@ -201,7 +283,6 @@ def generate_beard_extension(
             s_val = k * step_s + offset_s
             if abs(s_val) > ext_s_half - 1.2:
                 continue
-            from shapely.geometry import Point
             if not root_prep.contains(Point(s_val, z_mid)):
                 continue
             rx, ry, rnx, rny = curve.eval_s(np.array([s_val]))
@@ -227,7 +308,7 @@ def generate_beard_extension(
         np.array(zmaxs_list, dtype=np.float64),
     )
 
-    # Assembled preview meshes (in main beard coordinate frame when main_shift is provided!)
+    # Assembled preview meshes aligned flush behind main beard's Z=0..12mm inner rim!
     assembled_parts: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
     if main_shift is not None:
         asm_offset = np.array([main_shift[0], main_shift[1], main_shift[2] - EXT_SPINE_HEIGHT], dtype=np.float64)
@@ -235,7 +316,7 @@ def generate_beard_extension(
             strand_meta=strand_meta,
             strand_width=p.strand_width,
             strand_height=strand_h,
-            mouth_top_z=999.0,  # Pure lower chin waterfall (no mustache split!)
+            mouth_top_z=999.0,
             s_max=curve.s_max,
             shift=asm_offset,
             droop=1.0,
@@ -247,7 +328,7 @@ def generate_beard_extension(
             "ext_styled_preview": (ext_styled_v, ext_styled_t),
         }
 
-    # Combine & center standalone printable piece flat on Z=0 bed!
+    # Combine & center standalone printable piece flat on Z=0 bed
     all_v, all_t = merge_meshes([(spine_v, spine_t), (strands_v, strands_t), (sac_v, sac_t)])
     vmin = all_v.min(axis=0)
     vmax = all_v.max(axis=0)
@@ -299,6 +380,7 @@ def generate_beard_extension(
         "filament_type": "PLA",
     }
 
+    overlap_area_mm2 = round(2.0 * (ext_s_half - LAP_SIDE_INSET) * (LAP_OVERLAP_HEIGHT - LAP_STEP_H), 0)
     return {
         "verts": all_v,
         "tris": all_t,
@@ -307,15 +389,14 @@ def generate_beard_extension(
         "strand_meta": strand_meta,
         "stats": {
             "mode": "beard_extension",
-            "title": "圣诞胡子卡扣加长片（免胶水双层组装）",
+            "title": "圣诞胡子下巴加长片（内侧隐形搭接贴合）",
             "bbox_mm": [round(x, 2) for x in bbox_size],
             "triangle_count": int(len(all_t)),
             "strand_count": int(len(spans_list)),
             "strand_layers": int(len(z_levels)),
             "span_range_mm": [round(min_span, 1), round(max_span, 1)],
-            "tab_centers_s_mm": tab_centers,
-            "slot_clearance_side_mm": TAB_CLEARANCE_SIDE,
-            "slot_clearance_top_mm": TAB_CLEARANCE_TOP,
+            "joint_type": "flush_lap",
+            "overlap_area_mm2": overlap_area_mm2,
             "print_estimate": print_estimate,
             "slicer_profile": slicer_profile,
             "warnings": warnings,

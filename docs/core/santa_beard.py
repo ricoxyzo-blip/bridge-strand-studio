@@ -36,8 +36,9 @@ from .mesh_utils import (
 from .head_and_styling import (
     generate_mannequin_head,
     generate_styled_santa_strands,
-    generate_earloop_straps_preview,
+    generate_santa_hat_preview,
 )
+from .ear_hook import generate_ear_hook_preview
 
 
 @dataclass
@@ -77,9 +78,9 @@ class SantaBeardParams:
     mustache_dense: bool = True        # Extra dense upper-lip mustache
 
     # Sacrificial wall specs (mm)
-    sacrificial_wall_thickness: float = 0.65
+    sacrificial_wall_thickness: float = 0.46
     sacrificial_foot_brim: bool = True
-    sacrificial_foot_width: float = 4.0
+    sacrificial_foot_width: float = 3.2
 
     # Optional snap-fit lower chin beard extension curtain (printed separately, 0 glue, 0 support!)
     enable_extension: bool = False
@@ -639,6 +640,69 @@ def _ray_intersect_polyline(
     return (ox + t_hit * dx, oy + t_hit * dy, t_hit)
 
 
+def _make_contoured_strip_wall(
+    inner_xy: np.ndarray,
+    outer_xy: np.ndarray,
+    z_bot: float,
+    z_top_arr: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Build a watertight open-strip curved wall whose top edge follows per-station height `z_top_arr`."""
+    n = len(inner_xy)
+    z_top = np.asarray(z_top_arr, dtype=np.float64)
+    verts = np.zeros((4 * n, 3), dtype=np.float64)
+    verts[0:n, :2] = inner_xy
+    verts[0:n, 2] = z_bot
+    verts[n:2 * n, :2] = outer_xy
+    verts[n:2 * n, 2] = z_bot
+    verts[2 * n:3 * n, :2] = inner_xy
+    verts[2 * n:3 * n, 2] = z_top
+    verts[3 * n:4 * n, :2] = outer_xy
+    verts[3 * n:4 * n, 2] = z_top
+
+    tris: List[List[int]] = []
+    for i in range(n - 1):
+        ib0, ib1 = i, i + 1
+        ob0, ob1 = n + i, n + i + 1
+        it0, it1 = 2 * n + i, 2 * n + i + 1
+        ot0, ot1 = 3 * n + i, 3 * n + i + 1
+        tris.append([ib0, ob0, ob1])
+        tris.append([ib0, ob1, ib1])
+        tris.append([it0, ot1, ot0])
+        tris.append([it0, it1, ot1])
+        tris.append([ib0, ib1, it1])
+        tris.append([ib0, it1, it0])
+        tris.append([ob0, ot1, ob1])
+        tris.append([ob0, ot0, ot1])
+    tris.append([0, 2 * n, 3 * n])
+    tris.append([0, 3 * n, n])
+    e = n - 1
+    tris.append([e, n + e, 3 * n + e])
+    tris.append([e, 3 * n + e, 2 * n + e])
+
+    tris_arr = np.array(tris, dtype=np.int32)
+    v0, v1, v2 = verts[tris_arr[:, 0]], verts[tris_arr[:, 1]], verts[tris_arr[:, 2]]
+    signed_vol = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))) / 6.0)
+    if signed_vol < 0.0:
+        tris_arr = tris_arr[:, [0, 2, 1]].copy()
+    return verts, tris_arr
+
+
+def _smooth_wall_envelope(z_pts: np.ndarray, lh: float) -> np.ndarray:
+    """Smooth printable upper contour strictly >= local strand max + 0.6mm."""
+    n = len(z_pts)
+    w = 3
+    dil = np.empty(n, dtype=np.float64)
+    for i in range(n):
+        dil[i] = z_pts[max(0, i - w):min(n, i + w + 1)].max()
+    k = np.array([1.0, 2.0, 3.0, 2.0, 1.0])
+    k /= k.sum()
+    padded = np.pad(dil, (2, 2), mode="edge")
+    sm = np.convolve(padded, k, mode="valid")
+    out = np.maximum(sm, z_pts)
+    out = np.round((out + 0.6) / lh) * lh
+    return np.maximum(out, 6.0)
+
+
 def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, Any]:
     """
     Generate the complete ergonomic full-jawline Santa Claus Beard mesh
@@ -667,36 +731,14 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
             root_zone = root_zone.difference(Point(sign * eyelet_s, eyelet_z).buffer(p.strap_hole_radius + 5.2))
     root_zone_prep = prep(root_zone if not root_zone.is_empty else mask_poly)
 
-    # 2. Outer sacrificial wall
-    sac_wrap_rad = math.radians(min(p.wrap_angle_deg + 4.0, 98.0))
-    sac_phis = np.linspace(-sac_wrap_rad, sac_wrap_rad, 160)
-    sx, sy, snx, sny = curve.eval_phi(sac_phis)
-    sac_lens = _beard_length_at_phi(sac_phis, p)
-    sac_offset = p.inner_wall_thickness + sac_lens
-
-    sac_in_xy = np.column_stack([sx + sac_offset * snx, sy + sac_offset * sny])
-    t_vec = np.gradient(sac_in_xy, axis=0)
-    t_unit = t_vec / np.maximum(np.linalg.norm(t_vec, axis=1, keepdims=True), 1e-12)
-    sac_n = np.column_stack([-t_unit[:, 1], t_unit[:, 0]])
-    if sac_n[len(sac_n) // 2, 1] < 0:
-        sac_n = -sac_n
-    sac_out_xy = sac_in_xy + p.sacrificial_wall_thickness * sac_n
-
-    mask_z_max = float(mask_v[:, 2].max()) if len(mask_v) else p.total_height
-    sac_top_z = snap_to_layer(max(p.total_height, mask_z_max) + 1.2, lh)
-    sac_wall_v, sac_wall_t = make_curved_strip_wall(sac_in_xy, sac_out_xy, 0.0, sac_top_z, closed=False)
-
-    sac_parts = [(sac_wall_v, sac_wall_t)]
-    if p.sacrificial_foot_brim and p.sacrificial_foot_width > 0.5:
-        foot_in_xy = sac_out_xy - 0.25 * sac_n
-        foot_out_xy = sac_out_xy + p.sacrificial_foot_width * sac_n
-        foot_v, foot_t = make_curved_strip_wall(foot_in_xy, foot_out_xy, 0.0, round(2 * lh, 6), closed=False)
-        sac_parts.append((foot_v, foot_t))
-    sac_v, sac_t = merge_meshes(sac_parts)
-
-    # 3. Full-Jawline Bridge Hair Strands (guaranteed >=0.9mm sealed inner skin wall!)
-    embed_in = min(1.0, p.inner_wall_thickness - 0.9)
-    embed_out = min(0.35, p.sacrificial_wall_thickness * 0.55)
+    # 2. Pre-build 3 break-away panel polylines (single-perimeter 0.46mm) so we can cast rays first
+    #    and contour each panel's top edge tightly to the actual highest strand hitting each station!
+    sac_wrap_rad = math.radians(min(p.wrap_angle_deg + 0.5, 92.0))
+    sac_phis_full = np.linspace(-sac_wrap_rad, sac_wrap_rad, 180)
+    sx_f, sy_f, snx_f, sny_f = curve.eval_phi(sac_phis_full)
+    sac_lens_f = _beard_length_at_phi(sac_phis_full, p)
+    sac_offset_f = p.inner_wall_thickness + sac_lens_f
+    sac_in_full = np.column_stack([sx_f + sac_offset_f * snx_f, sy_f + sac_offset_f * sny_f])
 
     z_start = snap_to_layer(1.4, lh)
     z_end = snap_to_layer(p.total_height - 1.2, lh)
@@ -705,6 +747,46 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
     while z_cur <= z_end + 1e-6:
         z_levels.append(round(z_cur, 6))
         z_cur += z_pitch
+
+    if sac_wrap_rad > 1.02:
+        phi_split = min(0.72, sac_wrap_rad * 0.50)
+        half_gap_rad = 0.011
+        phi_ranges = [
+            (-sac_wrap_rad, -phi_split - half_gap_rad),
+            (-phi_split + half_gap_rad, phi_split - half_gap_rad),
+            (phi_split + half_gap_rad, sac_wrap_rad),
+        ]
+    else:
+        phi_ranges = [(-sac_wrap_rad, sac_wrap_rad)]
+
+    panel_specs = []
+    panel_polylines: List[np.ndarray] = []
+    panel_end_meta: List[Tuple[int, int, np.ndarray]] = []  # (panel_idx, station_idx, xy)
+    for p_idx, (pa, pb) in enumerate(phi_ranges):
+        n_seg_p = max(24, int(round(120 * (pb - pa) / max(2.0 * sac_wrap_rad, 0.1))))
+        p_phis = np.linspace(pa, pb, n_seg_p)
+        px, py, pnx, pny = curve.eval_phi(p_phis)
+        plens = _beard_length_at_phi(p_phis, p)
+        poff = p.inner_wall_thickness + plens
+        pin_xy = np.column_stack([px + poff * pnx, py + poff * pny])
+        t_vec = np.gradient(pin_xy, axis=0)
+        t_unit = t_vec / np.maximum(np.linalg.norm(t_vec, axis=1, keepdims=True), 1e-12)
+        pn = np.column_stack([-t_unit[:, 1], t_unit[:, 0]])
+        if pn[len(pn) // 2, 1] < 0 and abs(0.5 * (pa + pb)) < 0.8:
+            pn = -pn
+        elif np.dot(pn[len(pn) // 2], np.array([pnx[len(pn) // 2], pny[len(pn) // 2]])) < 0:
+            pn = -pn
+        pout_xy = pin_xy + p.sacrificial_wall_thickness * pn
+        panel_specs.append((pin_xy, pout_xy, pn))
+        panel_polylines.append(pin_xy)
+        panel_end_meta.append((p_idx, 0, pin_xy[0]))
+        panel_end_meta.append((p_idx, n_seg_p - 1, pin_xy[-1]))
+    panel_end_arr = np.array([m[2] for m in panel_end_meta], dtype=np.float64)
+    panel_max_z = [np.zeros(len(spec[0]), dtype=np.float64) for spec in panel_specs]
+
+    # 3. Full-Jawline Bridge Hair Strands (guaranteed >=0.9mm sealed inner skin wall!)
+    embed_in = min(1.0, p.inner_wall_thickness - 0.9)
+    embed_out = min(0.20, p.sacrificial_wall_thickness * 0.45)
 
     starts_list = []
     ends_list = []
@@ -716,6 +798,7 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
     s_max = curve.s_max
     for layer_idx, z_bot in enumerate(z_levels):
         z_mid = z_bot + strand_h * 0.5
+        z_top_s = round(z_bot + strand_h, 6)
         in_mustache_band = (z_mid >= p.mouth_top_z - 2.0)
         step_s = p.xy_pitch_inner * (0.80 if (in_mustache_band and p.mustache_dense) else 1.0)
         offset_s = (0.5 * step_s) if (p.stagger_layers and (layer_idx % 2 == 1)) else 0.0
@@ -744,17 +827,72 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
                 dx = c_sw * rnx + s_sw * rny
                 dy = c_sw * rny - s_sw * rnx
 
-            hit = _ray_intersect_polyline(ox, oy, dx, dy, sac_in_xy)
+            hit = None
+            hit_pidx = -1
+            best_t = 1e9
+            for p_idx, p_xy in enumerate(panel_polylines):
+                h = _ray_intersect_polyline(ox, oy, dx, dy, p_xy)
+                if h is not None and h[2] < best_t:
+                    hit = h
+                    hit_pidx = p_idx
+                    best_t = h[2]
             if hit is None:
-                continue
-            hx, hy, span_len = hit
+                h_full = _ray_intersect_polyline(ox, oy, dx, dy, sac_in_full)
+                if h_full is None:
+                    continue
+                fx, fy, _ = h_full
+                d2 = np.sum((panel_end_arr - np.array([fx, fy])) ** 2, axis=1)
+                idx_near = int(np.argmin(d2))
+                if d2[idx_near] > 16.0:
+                    continue
+                hit_pidx, hit_st, near_xy = panel_end_meta[idx_near]
+                hx, hy = float(near_xy[0]), float(near_xy[1])
+                span_len = float(math.hypot(hx - ox, hy - oy))
+                dx = (hx - ox) / max(span_len, 1e-8)
+                dy = (hy - oy) / max(span_len, 1e-8)
+                if z_top_s > panel_max_z[hit_pidx][hit_st]:
+                    panel_max_z[hit_pidx][hit_st] = z_top_s
+            else:
+                hx, hy, span_len = hit
+                pxy = panel_specs[hit_pidx][0]
+                d2_s = np.sum((pxy - np.array([hx, hy])) ** 2, axis=1)
+                hit_st = int(np.argmin(d2_s))
+                if z_top_s > panel_max_z[hit_pidx][hit_st]:
+                    panel_max_z[hit_pidx][hit_st] = z_top_s
 
             starts_list.append([ox - embed_in * dx, oy - embed_in * dy])
             ends_list.append([hx + embed_out * dx, hy + embed_out * dy])
             zmins_list.append(z_bot)
-            zmaxs_list.append(round(z_bot + strand_h, 6))
+            zmaxs_list.append(z_top_s)
             spans_list.append(span_len)
             strand_meta.append((ox, oy, z_bot, dx, dy, s_val, span_len, float(layer_idx), 1.0 if is_center_mustache else 0.0))
+
+    # Build the 3 contoured, end-trimmed, zero-waste sacrificial wall panels!
+    sac_parts = []
+    for p_idx, (pin_xy, pout_xy, pn) in enumerate(panel_specs):
+        z_raw = panel_max_z[p_idx]
+        active = np.where(z_raw > 0.0)[0]
+        if len(active) == 0:
+            continue
+        i0 = max(0, int(active[0]) - 1)
+        i1 = min(len(z_raw), int(active[-1]) + 2)
+        sub_in = pin_xy[i0:i1]
+        sub_out = pout_xy[i0:i1]
+        sub_n = pn[i0:i1]
+        sub_z = z_raw[i0:i1].copy()
+        # Fill interior unhit stations by linear interpolation before smoothing
+        if np.any(sub_z <= 0.0):
+            good = np.where(sub_z > 0.0)[0]
+            sub_z = np.interp(np.arange(len(sub_z)), good, sub_z[good])
+        z_top_env = _smooth_wall_envelope(sub_z, lh)
+        pw_v, pw_t = _make_contoured_strip_wall(sub_in, sub_out, 0.0, z_top_env)
+        sac_parts.append((pw_v, pw_t))
+        if p.sacrificial_foot_brim and p.sacrificial_foot_width > 0.5:
+            foot_in_xy = sub_out - 0.18 * sub_n
+            foot_out_xy = sub_out + p.sacrificial_foot_width * sub_n
+            foot_v, foot_t = make_curved_strip_wall(foot_in_xy, foot_out_xy, 0.0, round(2 * lh, 6), closed=False)
+            sac_parts.append((foot_v, foot_t))
+    sac_v, sac_t = merge_meshes(sac_parts)
 
     starts = np.array(starts_list, dtype=np.float64) if starts_list else np.zeros((0, 2))
     ends = np.array(ends_list, dtype=np.float64) if ends_list else np.zeros((0, 2))
@@ -827,12 +965,23 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
         float(ey_r[0] + p.inner_wall_thickness * 0.5 * eny_r[0]),
         float(eyelet_z),
     )
-    straps_v, straps_t = generate_earloop_straps_preview(
+    straps_v, straps_t = generate_ear_hook_preview(
         eyelet_anchor_r=eyelet_anchor_r,
         jaw_width=p.jaw_width,
+        jaw_depth=p.jaw_depth,
         total_height=p.total_height,
         mouth_bottom_z=p.mouth_bottom_z,
         mouth_top_z=p.mouth_top_z,
+        strap_hole_radius=p.strap_hole_radius,
+        inner_wall_thickness=p.inner_wall_thickness,
+        shift=shift,
+    )
+    hat_parts = generate_santa_hat_preview(
+        jaw_width=p.jaw_width,
+        jaw_depth=p.jaw_depth,
+        mouth_bottom_z=p.mouth_bottom_z,
+        mouth_top_z=p.mouth_top_z,
+        total_height=p.total_height,
         shift=shift,
     )
     styled_v, styled_t = generate_styled_santa_strands(
@@ -875,6 +1024,8 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
 
     preview_parts = {
         "mannequin_head": (head_v, head_t),
+        "santa_hat_red": hat_parts["santa_hat_red"],
+        "santa_hat_trim": hat_parts["santa_hat_trim"],
         "ear_straps": (straps_v, straps_t),
         "styled_strands": (styled_v, styled_t),
     }

@@ -15,6 +15,7 @@ CORE_FILES = [
     "mesh_utils.py",
     "head_and_styling.py",
     "styling_jig.py",
+    "ear_hook.py",
     "santa_beard.py",
     "beard_extension.py",
     "grass_grid.py",
@@ -22,6 +23,7 @@ CORE_FILES = [
     "exporter_3mf.py",
     "profile_elegoo_cc2_04.json",
     "profile_bambu_a1m_04.json",
+    "head_scan.bin",
 ]
 
 

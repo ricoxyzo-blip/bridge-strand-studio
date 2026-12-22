@@ -80,7 +80,7 @@ def main():
     try:
         # 1. Index page
         html = urllib.request.urlopen(base_url + "/").read().decode("utf-8")
-        assert "Bridge-Strand Studio" in html and "glCanvas" in html
+        assert ("圣诞胡须生成器" in html or "Bridge-Strand Studio" in html) and "glCanvas" in html
         print(f"[PASS] GET / index.html loaded ({len(html)} bytes)")
 
         # 2. All 3 modes + sub-modes (including string_art heart & star)

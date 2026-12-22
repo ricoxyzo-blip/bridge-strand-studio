@@ -32,6 +32,7 @@ from core.santa_beard import SantaBeardParams, generate_santa_beard
 from core.beard_extension import generate_beard_extension
 from core.head_and_styling import generate_styled_santa_strands
 from core.styling_jig import generate_styling_jig_kit
+from core.ear_hook import generate_ear_hook_kit
 from core.grass_grid import GrassGridParams, generate_grass_grid
 from core.suspended_scene import SuspendedSceneParams, generate_suspended_scene
 from core.mesh_utils import mesh_to_stl_bytes, slice_mesh_segments
@@ -113,6 +114,10 @@ MODE_PART_3MF_COLORS = {
         "parting_plug": "#F97316",
         "beard_comb": "#38BDF8",
         "curl_rod": "#A855F7",
+    },
+    "ear_hooks": {
+        "ear_hook_right": "#C84B31",
+        "ear_hook_left": "#C84B31",
     },
 }
 
@@ -268,7 +273,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json({"error": f"Unknown part {part}"}, 404)
                 return
-            self._send_bytes(_pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "ear_straps", "subject"))), "application/octet-stream")
+            self._send_bytes(_pack_mesh_binary(v, t, smooth=(part in ("mannequin_head", "santa_hat_red", "santa_hat_trim", "ear_straps", "subject"))), "application/octet-stream")
             return
 
         if path == "/api/restyle":
@@ -329,6 +334,33 @@ class StudioHandler(BaseHTTPRequestHandler):
                 printer_profile=printer_profile,
             )
             self._send_bytes(mf_bytes, "model/3mf", filename="santa_beard_extension.3mf")
+            return
+
+        if path == "/api/export/ear_hooks":
+            token = (qs.get("token") or [""])[0]
+            multicolor, printer_profile = _parse_export_options(qs)
+            jw, hr, wt = 136.0, 2.80, 2.00
+            item = _cache_get(token)
+            if item and "styling_ctx" in item and "params" in item["styling_ctx"]:
+                bp = item["styling_ctx"]["params"]
+                jw = bp.jaw_width
+                hr = bp.strap_hole_radius
+                wt = bp.inner_wall_thickness
+            hooks = generate_ear_hook_kit(
+                jaw_width=jw,
+                strap_hole_radius=hr,
+                inner_wall_thickness=wt,
+            )
+            mf_bytes = _export_3mf_compat(
+                hooks["verts"], hooks["tris"],
+                model_name="santa_beard_ear_hooks",
+                slicer_profile=hooks["stats"]["slicer_profile"],
+                parts=hooks.get("parts"),
+                mode="ear_hooks",
+                multicolor=multicolor,
+                printer_profile=printer_profile,
+            )
+            self._send_bytes(mf_bytes, "model/3mf", filename="santa_beard_ear_hooks.3mf")
             return
 
         if path == "/api/export/jig":

@@ -253,18 +253,22 @@ def generate_beard_extension(
     sac_out_xy = sac_in_xy + p.sacrificial_wall_thickness * sac_n
 
     sac_top_z = snap_to_layer(EXT_SPINE_HEIGHT + 0.6, lh)
+    # Match first-version sturdy 0.65mm sacrificial wall (zero wobble under bridge tension!)
+    ext_wall_t = max(float(p.sacrificial_wall_thickness), 0.65)
+    sac_out_xy = sac_in_xy + ext_wall_t * sac_n
     sac_wall_v, sac_wall_t = make_curved_strip_wall(sac_in_xy, sac_out_xy, 0.0, sac_top_z, closed=False)
     sac_parts = [(sac_wall_v, sac_wall_t)]
     if p.sacrificial_foot_brim and p.sacrificial_foot_width > 0.5:
-        foot_in_xy = sac_out_xy - 0.25 * sac_n
+        # Bilateral bottom anchor flange (Z=0..2 layers) resists inward bridge-tension peel!
+        foot_in_xy = sac_in_xy - 1.8 * sac_n
         foot_out_xy = sac_out_xy + p.sacrificial_foot_width * sac_n
         foot_v, foot_t = make_curved_strip_wall(foot_in_xy, foot_out_xy, 0.0, round(2 * lh, 6), closed=False)
         sac_parts.append((foot_v, foot_t))
     sac_v, sac_t = merge_meshes(sac_parts)
 
-    # 3. Ultra-long chest-beard bridge strands
+    # 3. Reliable chest-beard bridge strands with DEEP wall weld (0.55mm into 0.65mm wall!)
     embed_in = min(1.0, p.inner_wall_thickness - 0.9)
-    embed_out = min(0.20, p.sacrificial_wall_thickness * 0.45)
+    embed_out = max(0.55, ext_wall_t - 0.10)  # passes full wall centerline -> zero detached loops!
     z_start = snap_to_layer(1.4, lh)
     z_end = snap_to_layer(EXT_SPINE_HEIGHT - 1.4, lh)
     z_levels: List[float] = []
@@ -349,8 +353,8 @@ def generate_beard_extension(
     needs_arachne = p.strand_width <= 0.45
 
     warnings = []
-    if max_span > 65.0:
-        warnings.append(f"加长片最大跨度 {max_span:.1f}mm > 65mm，务必使用干燥 PLA、100% 风扇与 30mm/s 桥速")
+    if max_span > 75.0:
+        warnings.append(f"加长片最大跨度 {max_span:.1f}mm > 75mm，务必使用干燥 PLA、100% 风扇与 30mm/s 桥速")
     if needs_arachne:
         warnings.append("单丝宽 <= 0.45mm，切片必须启用 Arachne 墙生成器（导出 .3mf 已自动配置）")
 
@@ -371,7 +375,7 @@ def generate_beard_extension(
         "initial_layer_print_height": lh,
         "wall_generator": "arachne" if needs_arachne else "classic",
         "detect_thin_wall": 1 if needs_arachne else 0,
-        "bridge_speed": 30 if max_span > 60 else 35,
+        "bridge_speed": 25 if max_span > 42 else 30,
         "fan_max_speed": 100,
         "enable_support": 0,
         "brim_type": "outer_only" if not p.sacrificial_foot_brim else "auto_brim",

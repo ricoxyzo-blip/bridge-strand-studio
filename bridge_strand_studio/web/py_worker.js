@@ -281,8 +281,19 @@ def api_mesh(token, part):
         if "jig_parts" not in item:
             pdict = item.get("stats", {}).get("params", {})
             mw = float(pdict.get("mouth_half_width", 23.0))
-            mh = float(pdict.get("mouth_top_z", 64.0)) - float(pdict.get("mouth_bottom_z", 39.0))
-            item["jig_parts"] = generate_styling_jig_kit(mw, max(16.0, mh))["parts"]
+            mbz = float(pdict.get("mouth_bottom_z", 39.0))
+            mtz = float(pdict.get("mouth_top_z", 64.0))
+            item["jig_parts"] = generate_styling_jig_kit(
+                mouth_half_width=mw,
+                mouth_height=max(16.0, mtz - mbz),
+                mouth_bottom_z=mbz,
+                mouth_top_z=mtz,
+                total_height=float(pdict.get("total_height", 84.0)),
+                jaw_width=float(pdict.get("jaw_width", 136.0)),
+                jaw_depth=float(pdict.get("jaw_depth", 82.0)),
+                wrap_angle_deg=float(pdict.get("wrap_angle_deg", 88.0)),
+                inner_wall_thickness=float(pdict.get("inner_wall_thickness", 2.0)),
+            )["parts"]
         v, t = item["jig_parts"][part]
     elif part == "all":
         v, t = item["verts"], item["tris"]
@@ -357,16 +368,19 @@ def api_slice(token, z):
         "max": item["bmax"][:2],
     })
 
-def api_export(token, fmt, name, multicolor=False, printer_profile="elegoo_cc"):
+def api_export(token, fmt, name, multicolor=False, printer_profile="elegoo_cc", filament_color=""):
     item = MODEL_CACHE.get(token)
     if not item:
         raise KeyError("Model token expired")
     if fmt == "stl":
         return mesh_to_stl_bytes(item["verts"], item["tris"], header_text=f"Bridge-Strand Studio: {name}")
+    sp = dict(item["stats"].get("slicer_profile", {}))
+    if isinstance(filament_color, str) and filament_color.startswith("#") and len(filament_color) == 7:
+        sp["filament_color"] = filament_color.upper()
     return _export_3mf_compat(
         item["verts"], item["tris"],
         model_name=name,
-        slicer_profile=item["stats"].get("slicer_profile", {}),
+        slicer_profile=sp,
         parts=item.get("parts"),
         mode=item.get("mode") or item["stats"].get("mode"),
         multicolor=multicolor,
@@ -395,13 +409,25 @@ def api_export_ear_hooks(token, fmt, multicolor=False, printer_profile="elegoo_c
     )
 
 def api_export_jig(token, fmt, multicolor=False, printer_profile="elegoo_cc"):
-    mw, mh = 23.0, 25.0
+    jig_kw = dict(mouth_half_width=23.0, mouth_height=25.0)
     item = MODEL_CACHE.get(token)
     if item:
         pdict = item.get("stats", {}).get("params", {})
         mw = float(pdict.get("mouth_half_width", 23.0))
-        mh = float(pdict.get("mouth_top_z", 64.0)) - float(pdict.get("mouth_bottom_z", 39.0))
-    jig = generate_styling_jig_kit(mouth_half_width=mw, mouth_height=max(16.0, mh))
+        mbz = float(pdict.get("mouth_bottom_z", 39.0))
+        mtz = float(pdict.get("mouth_top_z", 64.0))
+        jig_kw = dict(
+            mouth_half_width=mw,
+            mouth_height=max(16.0, mtz - mbz),
+            mouth_bottom_z=mbz,
+            mouth_top_z=mtz,
+            total_height=float(pdict.get("total_height", 84.0)),
+            jaw_width=float(pdict.get("jaw_width", 136.0)),
+            jaw_depth=float(pdict.get("jaw_depth", 82.0)),
+            wrap_angle_deg=float(pdict.get("wrap_angle_deg", 88.0)),
+            inner_wall_thickness=float(pdict.get("inner_wall_thickness", 2.0)),
+        )
+    jig = generate_styling_jig_kit(**jig_kw)
     if fmt == "stl":
         return mesh_to_stl_bytes(jig["verts"], jig["tris"], header_text="Santa Beard 70C Styling Jig")
     return _export_3mf_compat(
@@ -471,7 +497,7 @@ self.onmessage = async (ev) => {
       self.postMessage({ id, ok: true, result: JSON.parse(jsonStr) });
     } else if (action === "export") {
       const fn = py.globals.get("api_export");
-      const res = fn(args.token, args.fmt, args.name, !!args.multicolor, args.printer_profile || "elegoo_cc");
+      const res = fn(args.token, args.fmt, args.name, !!args.multicolor, args.printer_profile || "elegoo_cc", args.filament_color || "");
       fn.destroy();
       const buf = pyBytesToArrayBuffer(res);
       self.postMessage({ id, ok: true, result: buf }, [buf]);

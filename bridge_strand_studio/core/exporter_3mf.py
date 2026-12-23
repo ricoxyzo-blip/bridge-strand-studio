@@ -416,7 +416,7 @@ def _build_model_settings(
         if pid in sac_ids or "sacrificial_wall" in pname or pname in (sac_disp, ext_sac_disp):
             extra_meta = (
                 f'      <metadata key="sparse_infill_density" value="{_xml_attr(sacrificial_infill)}"/>\n'
-                f'      <metadata key="wall_loops" value="1"/>\n'
+                f'      <metadata key="wall_loops" value="2"/>\n'
             )
         part_blocks.append(
             f'    <part id="{pid}" subtype="normal_part">\n'

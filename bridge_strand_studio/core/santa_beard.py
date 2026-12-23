@@ -43,6 +43,11 @@ from .ear_hook import generate_ear_hook_preview
 
 @dataclass
 class SantaBeardParams:
+    # Beard style preset: "santa" | "mustache" | "goatee" | "viking" | "stubble"
+    beard_style: str = "santa"
+    # Mounting method: "ear_loop" | "tape_strip" (removes ear tabs for invisible skin-tape mounting)
+    mount_style: str = "ear_loop"
+
     # True anatomical U-shaped elliptical jawline dimensions (mm)
     jaw_width: float = 136.0           # Inner width between left & right sideburns at ears (adult ~136, kids ~114)
     jaw_depth: float = 82.0            # Inner depth from ear-front back edge (y=0) to chin front (y=jaw_depth)
@@ -78,7 +83,7 @@ class SantaBeardParams:
     mustache_dense: bool = True        # Extra dense upper-lip mustache
 
     # Sacrificial wall specs (mm)
-    sacrificial_wall_thickness: float = 0.46
+    sacrificial_wall_thickness: float = 0.65
     sacrificial_foot_brim: bool = True
     sacrificial_foot_width: float = 3.2
 
@@ -145,9 +150,25 @@ class EllipticalJawCurve:
 
 
 def _beard_length_at_phi(phi: np.ndarray | float, p: SantaBeardParams) -> np.ndarray | float:
+    style = getattr(p, "beard_style", "santa") or "santa"
     wrap_rad = math.radians(max(p.wrap_angle_deg, 10.0))
     u = np.minimum(1.0, np.abs(phi) / wrap_rad)
     blend = 0.5 * (1.0 + np.cos(math.pi * u))
+    if style == "mustache":
+        # Handlebar flare: fuller mid-wings (|u| ~ 0.35..0.75), slightly shorter right at center philtrum
+        wing = np.exp(-(((u - 0.52) / 0.30) ** 2))
+        base = p.beard_length_cheek + (p.beard_length_center - p.beard_length_cheek) * (0.35 + 0.65 * wing)
+        return np.maximum(8.0, base)
+    if style == "goatee":
+        # Steeply pointed center chin tuft tapering sharply toward narrow sides
+        return p.beard_length_cheek + (p.beard_length_center - p.beard_length_cheek) * (blend ** 2.15)
+    if style == "viking":
+        # Twin braided tail peaks flanking a center part (|u| ~ 0.24)
+        twin = 0.16 * np.exp(-(((u - 0.24) / 0.16) ** 2))
+        return p.beard_length_cheek + (p.beard_length_center - p.beard_length_cheek) * np.minimum(1.08, (blend ** 0.95) + twin)
+    if style == "stubble":
+        # Crisp, even short-trimmed full jawline stubble
+        return p.beard_length_cheek + (p.beard_length_center - p.beard_length_cheek) * (blend ** 0.70)
     return p.beard_length_cheek + (p.beard_length_center - p.beard_length_cheek) * (blend ** 1.05)
 
 
@@ -182,6 +203,55 @@ def _build_mask_polygon_sz(p: SantaBeardParams, curve: EllipticalJawCurve) -> Tu
     Returns (poly, (eyelet_s, eyelet_z)) so ear-loop preview cords connect to the EXACT eyelet center!
     """
     s_max = curve.s_max
+    style = getattr(p, "beard_style", "santa") or "santa"
+    if style == "mustache":
+        # Pure upper-lip sculpted wing banner lying 100% flat on Z=0 (zero chin coverage, support-free!)
+        # Gentle downward smile center rim and raised outer handlebar wing tips
+        def z_top_m(s: float) -> float:
+            a_s = abs(s)
+            u = min(1.0, a_s / max(s_max, 1.0))
+            philtrum = 2.4 * math.exp(-((a_s / 10.0) ** 2))
+            cheek_drop = 6.0 * (u ** 1.8)
+            return max(12.0, p.total_height - philtrum - cheek_drop)
+
+        outer_pts_m: List[Tuple[float, float]] = [(-s_max * 0.92, 0.0), (s_max * 0.92, 0.0)]
+        # Smooth angled wings up to rear elastic tabs (<=43 deg support-free!)
+        outer_pts_m.append((s_max, min(6.5, p.total_height * 0.25)))
+        z_ear_m = z_top_m(s_max)
+        outer_pts_m.append((s_max, max(8.0, z_ear_m - 3.5)))
+        for k in range(81):
+            u = 1.0 - 2.0 * (k / 80.0)
+            s = u * s_max
+            zt = z_top_m(s)
+            ed = s_max - abs(s)
+            if ed < 3.5:
+                d = (3.5 - ed) / 3.5
+                zt -= 3.5 * (1.0 - math.sqrt(max(0.0, 1.0 - d * d)))
+            outer_pts_m.append((s, zt))
+        outer_pts_m.append((-s_max, min(6.5, p.total_height * 0.25)))
+        poly = Polygon(outer_pts_m).buffer(0)
+
+        eyelet_s = s_max - 3.0
+        eyelet_z = max(8.0, z_ear_m * 0.52)
+        use_ears = p.strap_holes and p.strap_hole_radius >= 1.0 and (getattr(p, "mount_style", "ear_loop") != "tape_strip")
+        if use_ears:
+            r = min(p.strap_hole_radius, 2.5)
+            ring_wall = 3.2
+            eyelet_s = s_max + 0.5
+            eyelet_z = min(z_ear_m - r - ring_wall * 0.8, max(r + ring_wall * 0.8 + 1.0, z_ear_m * 0.55))
+            r_boss = r + ring_wall
+            for sign in (-1.0, 1.0):
+                cx = sign * eyelet_s
+                td_pts = [(cx + r * math.cos(math.radians(135.0 + 270.0 * (k / 36.0))), eyelet_z + r * math.sin(math.radians(135.0 + 270.0 * (k / 36.0)))) for k in range(37)]
+                td_pts.append((cx, eyelet_z + r * math.sqrt(2.0)))
+                td_poly = Polygon(td_pts).buffer(0)
+                boss_poly = td_poly.buffer(ring_wall, join_style=1, quad_segs=16)
+                poly = poly.union(boss_poly).difference(td_poly)
+        poly = poly.simplify(0.015, preserve_topology=True).buffer(0)
+        if poly.geom_type == "MultiPolygon":
+            poly = max(poly.geoms, key=lambda g: g.area)
+        return poly, (eyelet_s, eyelet_z)
+
     eff_sb_top = min(p.sideburn_top_z, p.total_height - 10.0)
     z_sb_bot = max(0.0, min(p.sideburn_bottom_z, eff_sb_top - 18.0))
     s_bevel_run = z_sb_bot * 0.90
@@ -247,7 +317,8 @@ def _build_mask_polygon_sz(p: SantaBeardParams, curve: EllipticalJawCurve) -> Tu
     # 360 deg around the hole (including the top 45-deg teardrop apex!).
     eyelet_s = s_max - 4.0
     eyelet_z = z_top_ear - 7.5
-    if p.strap_holes and p.strap_hole_radius >= 1.0:
+    use_ears = p.strap_holes and p.strap_hole_radius >= 1.0 and (getattr(p, "mount_style", "ear_loop") != "tape_strip")
+    if use_ears:
         r = p.strap_hole_radius
         ring_wall = 4.0  # Guaranteed >= 3.8mm solid wall around every point of the teardrop hole
         eyelet_s = s_max + 0.5
@@ -725,13 +796,14 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
     mouth_poly = _build_mouth_polygon_sz(p)
     if mouth_poly is not None:
         root_zone = root_zone.difference(mouth_poly.buffer(1.9, join_style=1, quad_segs=12))
-    if p.strap_holes:
+    use_ears = p.strap_holes and (getattr(p, "mount_style", "ear_loop") != "tape_strip")
+    if use_ears:
         # Exclude a clean keep-out zone around both reinforced ear-loop tabs so cord threads effortlessly!
         for sign in (-1.0, 1.0):
             root_zone = root_zone.difference(Point(sign * eyelet_s, eyelet_z).buffer(p.strap_hole_radius + 5.2))
     root_zone_prep = prep(root_zone if not root_zone.is_empty else mask_poly)
 
-    # 2. Pre-build 3 break-away panel polylines (single-perimeter 0.46mm) so we can cast rays first
+    # 2. Pre-build 3 break-away panel polylines (0.65mm sturdy double-perimeter wall) so we can cast rays first
     #    and contour each panel's top edge tightly to the actual highest strand hitting each station!
     sac_wrap_rad = math.radians(min(p.wrap_angle_deg + 0.5, 92.0))
     sac_phis_full = np.linspace(-sac_wrap_rad, sac_wrap_rad, 180)
@@ -786,7 +858,7 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
 
     # 3. Full-Jawline Bridge Hair Strands (guaranteed >=0.9mm sealed inner skin wall!)
     embed_in = min(1.0, p.inner_wall_thickness - 0.9)
-    embed_out = min(0.20, p.sacrificial_wall_thickness * 0.45)
+    embed_out = min(0.55, max(0.35, p.sacrificial_wall_thickness - 0.10))
 
     starts_list = []
     ends_list = []
@@ -809,7 +881,11 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
             if abs(s_val) > s_max - 1.0:
                 continue
             is_center_mustache = in_mustache_band and (abs(s_val) < 34.0)
+            style_cur = getattr(p, "beard_style", "santa") or "santa"
             if p.pre_sweep_mustache and is_center_mustache and abs(s_val) < 1.3:
+                continue
+            # Viking twin-braid center fork split below lower lip so strands naturally divide into 2 tails!
+            if style_cur == "viking" and z_mid < max(18.0, p.mouth_bottom_z * 0.85) and abs(s_val) < 3.2:
                 continue
             if not root_zone_prep.contains(Point(s_val, z_mid)):
                 continue
@@ -976,6 +1052,8 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
         inner_wall_thickness=p.inner_wall_thickness,
         shift=shift,
     )
+    style_cur = getattr(p, "beard_style", "santa") or "santa"
+    show_hat = (style_cur == "santa")
     hat_parts = generate_santa_hat_preview(
         jaw_width=p.jaw_width,
         jaw_depth=p.jaw_depth,
@@ -983,7 +1061,7 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
         mouth_top_z=p.mouth_top_z,
         total_height=p.total_height,
         shift=shift,
-    )
+    ) if show_hat else None
     styled_v, styled_t = generate_styled_santa_strands(
         strand_meta=strand_meta,
         strand_width=p.strand_width,
@@ -1024,11 +1102,13 @@ def generate_santa_beard(params: SantaBeardParams | None = None) -> Dict[str, An
 
     preview_parts = {
         "mannequin_head": (head_v, head_t),
-        "santa_hat_red": hat_parts["santa_hat_red"],
-        "santa_hat_trim": hat_parts["santa_hat_trim"],
-        "ear_straps": (straps_v, straps_t),
         "styled_strands": (styled_v, styled_t),
     }
+    if style_cur != "mustache" and (p.strap_holes and getattr(p, "mount_style", "ear_loop") != "tape_strip"):
+        preview_parts["ear_straps"] = (straps_v, straps_t)
+    if hat_parts is not None:
+        preview_parts["santa_hat_red"] = hat_parts["santa_hat_red"]
+        preview_parts["santa_hat_trim"] = hat_parts["santa_hat_trim"]
     ext_stats = None
     ext_styling_ctx = None
     if getattr(p, "enable_extension", False):

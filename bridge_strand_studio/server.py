@@ -262,12 +262,21 @@ class StudioHandler(BaseHTTPRequestHandler):
             elif part in ("parting_plug", "beard_comb", "curl_rod"):
                 jig = item.get("jig_cache")
                 if jig is None:
-                    mw, mh = 23.0, 25.0
+                    jig_kw: Dict[str, Any] = dict(mouth_half_width=23.0, mouth_height=25.0)
                     if "styling_ctx" in item and "params" in item["styling_ctx"]:
                         bp = item["styling_ctx"]["params"]
-                        mw = bp.mouth_half_width
-                        mh = max(16.0, bp.mouth_top_z - bp.mouth_bottom_z)
-                    jig = generate_styling_jig_kit(mouth_half_width=mw, mouth_height=mh)
+                        jig_kw = dict(
+                            mouth_half_width=bp.mouth_half_width,
+                            mouth_height=max(16.0, bp.mouth_top_z - bp.mouth_bottom_z),
+                            mouth_bottom_z=bp.mouth_bottom_z,
+                            mouth_top_z=bp.mouth_top_z,
+                            total_height=bp.total_height,
+                            jaw_width=bp.jaw_width,
+                            jaw_depth=bp.jaw_depth,
+                            wrap_angle_deg=bp.wrap_angle_deg,
+                            inner_wall_thickness=bp.inner_wall_thickness,
+                        )
+                    jig = generate_styling_jig_kit(**jig_kw)
                     item["jig_cache"] = jig
                 v, t = jig["parts"][part]
             else:
@@ -367,12 +376,21 @@ class StudioHandler(BaseHTTPRequestHandler):
             token = (qs.get("token") or [""])[0]
             multicolor, printer_profile = _parse_export_options(qs)
             item = _cache_get(token)
-            mw, mh = 21.0, 24.0
+            jig_kw: Dict[str, Any] = dict(mouth_half_width=23.0, mouth_height=25.0)
             if item and "styling_ctx" in item and "params" in item["styling_ctx"]:
                 bp = item["styling_ctx"]["params"]
-                mw = bp.mouth_half_width
-                mh = max(16.0, bp.mouth_top_z - bp.mouth_bottom_z)
-            jig = generate_styling_jig_kit(mouth_half_width=mw, mouth_height=mh)
+                jig_kw = dict(
+                    mouth_half_width=bp.mouth_half_width,
+                    mouth_height=max(16.0, bp.mouth_top_z - bp.mouth_bottom_z),
+                    mouth_bottom_z=bp.mouth_bottom_z,
+                    mouth_top_z=bp.mouth_top_z,
+                    total_height=bp.total_height,
+                    jaw_width=bp.jaw_width,
+                    jaw_depth=bp.jaw_depth,
+                    wrap_angle_deg=bp.wrap_angle_deg,
+                    inner_wall_thickness=bp.inner_wall_thickness,
+                )
+            jig = generate_styling_jig_kit(**jig_kw)
             mf_bytes = _export_3mf_compat(
                 jig["verts"], jig["tris"],
                 model_name="santa_beard_styling_jig",
@@ -423,10 +441,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not item:
                 self._send_json({"error": "Model token expired"}, 404)
                 return
+            sp = dict(item["stats"].get("slicer_profile", {}))
+            raw_col = (qs.get("color") or [""])[0].strip()
+            if raw_col.startswith("#") and len(raw_col) == 7:
+                sp["filament_color"] = raw_col.upper()
             mf_bytes = _export_3mf_compat(
                 item["verts"], item["tris"],
                 model_name=safe_name,
-                slicer_profile=item["stats"].get("slicer_profile", {}),
+                slicer_profile=sp,
                 parts=item.get("parts"),
                 mode=item["stats"].get("mode"),
                 multicolor=multicolor,

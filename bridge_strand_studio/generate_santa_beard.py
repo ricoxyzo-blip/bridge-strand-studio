@@ -87,7 +87,17 @@ if __name__ == "__main__":
     verify_and_export("santa_claus_beard_deluxe_long", deluxe, out)
 
     # Matching 70C Hot-Water Styling Jig Toolkit (Mustache Parting Plug + Wide-Tooth Comb + Curl Rod)
-    jig = generate_styling_jig_kit(mouth_half_width=classic.mouth_half_width, mouth_height=classic.mouth_top_z - classic.mouth_bottom_z)
+    jig = generate_styling_jig_kit(
+        mouth_half_width=classic.mouth_half_width,
+        mouth_height=classic.mouth_top_z - classic.mouth_bottom_z,
+        mouth_bottom_z=classic.mouth_bottom_z,
+        mouth_top_z=classic.mouth_top_z,
+        total_height=classic.total_height,
+        jaw_width=classic.jaw_width,
+        jaw_depth=classic.jaw_depth,
+        wrap_angle_deg=classic.wrap_angle_deg,
+        inner_wall_thickness=classic.inner_wall_thickness,
+    )
     jig_stl = os.path.join(out, "santa_beard_styling_jig.stl")
     jig_3mf = os.path.join(out, "santa_beard_styling_jig.3mf")
     write_binary_stl(jig_stl, jig["verts"], jig["tris"], header_text="Santa Beard 70C Styling Jig Kit")

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>筹码工坊 · 多色桌游筹码与纪念币生成器</title>
   <link rel="icon" type="image/png" href="./logos/favicon.png?v=1" />
-  <link rel="stylesheet" href="./styles.css?v=18" />
+  <link rel="stylesheet" href="./styles.css?v=20" />
 </head>
 <body>
   <!-- Full-page drag & drop hint overlay -->
@@ -215,13 +215,27 @@
               <button class="logo-pick-btn" data-brand-logo="elegoo_cn.png" data-logo-label="爱乐酷" type="button" title="爱乐酷中文"><img src="./logos/elegoo_cn.png?v=1" alt="爱乐酷" /></button>
               <button class="logo-pick-btn" data-brand-logo="elegoo_icon.png" data-logo-label="无限标" type="button" title="ELEGOO 符号"><img src="./logos/elegoo_icon.png?v=1" alt="ELEGOO 符号" /></button>
             </div>
+            <div class="src-row-top sample-row-head">
+              <span>12 款精选样图 · 点即印制</span>
+              <div class="sample-filter-pills" id="sampleFilterPills">
+                <button class="tiny-filter-btn active" data-sfilter="all" type="button">全部</button>
+                <button class="tiny-filter-btn" data-sfilter="cute" type="button">萌趣</button>
+                <button class="tiny-filter-btn" data-sfilter="badge" type="button">主题</button>
+              </div>
+            </div>
             <div class="sample-gallery" id="sampleGallery">
-              <button class="sample-card" data-sample="sample_lucky_cat.png" type="button"><img src="./samples/sample_lucky_cat.png" alt="招财猫" /><span>招财猫</span></button>
-              <button class="sample-card" data-sample="sample_shiba_badge.png" type="button"><img src="./samples/sample_shiba_badge.png" alt="柴犬" /><span>柴犬</span></button>
-              <button class="sample-card" data-sample="sample_penguin_chef.png" type="button"><img src="./samples/sample_penguin_chef.png" alt="企鹅" /><span>企鹅</span></button>
-              <button class="sample-card" data-sample="sample_coffee_cup.png" type="button"><img src="./samples/sample_coffee_cup.png" alt="咖啡" /><span>咖啡</span></button>
-              <button class="sample-card" data-sample="sample_game_pad.png" type="button"><img src="./samples/sample_game_pad.png" alt="手柄" /><span>手柄</span></button>
-              <button class="sample-card" data-sample="sample_ramen_bowl.png" type="button"><img src="./samples/sample_ramen_bowl.png" alt="拉面" /><span>拉面</span></button>
+              <button class="sample-card" data-sample="sample_lucky_cat.png" data-scat="cute" type="button"><img src="./samples/sample_lucky_cat.png?v=2" alt="招财猫" /><span>招财猫</span></button>
+              <button class="sample-card" data-sample="sample_panda_badge.png" data-scat="cute" type="button"><img src="./samples/sample_panda_badge.png?v=2" alt="熊猫" /><span>熊猫</span></button>
+              <button class="sample-card" data-sample="sample_shiba_badge.png" data-scat="cute" type="button"><img src="./samples/sample_shiba_badge.png?v=2" alt="柴犬" /><span>柴犬</span></button>
+              <button class="sample-card" data-sample="sample_penguin_chef.png" data-scat="cute" type="button"><img src="./samples/sample_penguin_chef.png?v=2" alt="企鹅" /><span>企鹅</span></button>
+              <button class="sample-card" data-sample="sample_boba_tea.png" data-scat="cute" type="button"><img src="./samples/sample_boba_tea.png?v=2" alt="奶茶" /><span>奶茶</span></button>
+              <button class="sample-card" data-sample="sample_coffee_cup.png" data-scat="cute" type="button"><img src="./samples/sample_coffee_cup.png?v=2" alt="咖啡" /><span>咖啡</span></button>
+              <button class="sample-card" data-sample="sample_ramen_bowl.png" data-scat="badge" type="button"><img src="./samples/sample_ramen_bowl.png?v=2" alt="拉面" /><span>拉面</span></button>
+              <button class="sample-card" data-sample="sample_game_pad.png" data-scat="badge" type="button"><img src="./samples/sample_game_pad.png?v=2" alt="手柄" /><span>手柄</span></button>
+              <button class="sample-card" data-sample="sample_d20_dice.png" data-scat="badge" type="button"><img src="./samples/sample_d20_dice.png?v=2" alt="骰子" /><span>骰子</span></button>
+              <button class="sample-card" data-sample="sample_astronaut.png" data-scat="badge" type="button"><img src="./samples/sample_astronaut.png?v=2" alt="宇航员" /><span>宇航员</span></button>
+              <button class="sample-card" data-sample="sample_koi_badge.png" data-scat="badge" type="button"><img src="./samples/sample_koi_badge.png?v=2" alt="锦鲤" /><span>锦鲤</span></button>
+              <button class="sample-card" data-sample="sample_camp_mountain.png" data-scat="badge" type="button"><img src="./samples/sample_camp_mountain.png?v=2" alt="雪山" /><span>雪山</span></button>
             </div>
             <!-- Pre-confirm Color Strip after image vectorization -->
             <div class="vec-confirm-box hidden" id="vecControlsWrap">
@@ -494,6 +508,6 @@
 
   <div class="toast hidden" id="toastBox"></div>
 
-  <script type="module" src="./app.js?v=29"></script>
+  <script type="module" src="./app.js?v=31"></script>
 </body>
 </html>

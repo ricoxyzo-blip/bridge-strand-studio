@@ -5,7 +5,7 @@
  * 50-step Undo/Redo, drag-anywhere .3MF/image import, and 1080x1080 showcase PNG.
  */
 import { createStudioViewer } from "./webgl_viewer_core.js?v=20";
-import { BUILTIN_ICONS } from "./icons_library.js";
+import { BUILTIN_ICONS } from "./icons_library.js?v=2";
 import { EXTRA_ICONS } from "./icons_extra.js?v=21";
 import { qrToVectorPaths } from "./qr_gen.js?v=2";
 import { renderShowcaseCardPng } from "./showcase_export.js?v=15";
@@ -367,7 +367,7 @@ function autoArrangeFace(faceKey) {
     const graphic = vis.find((x) => x.type !== "text") || vis[0];
     const txt = vis.find((x) => x !== graphic) || vis[1];
     graphic.transform = { x: 0, y: 3.4, scale: 0.62, rotateDeg: 0 };
-    txt.transform = { x: 0, y: -6.8, scale: 0.92, rotateDeg: 0 };
+    txt.transform = { x: 0, y: -6.6, scale: 0.98, rotateDeg: 0 };
     return;
   }
   const step = 13.0 / Math.max(1, vis.length - 1);
@@ -731,9 +731,9 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
     } else inlineBar.classList.add("hidden");
   } else inlineBar.classList.add("hidden");
 
-  // Printability markers (clean dots on canvas, no clutter when clean!)
+  // Printability markers — keep artwork clean while editing; show on Step 4 or when user toggles issue chip!
   const rep = state.printability?.[faceKey];
-  if (rep && Array.isArray(rep.markers)) {
+  if ((state.step === 4 || state.showMarkers) && rep && Array.isArray(rep.markers)) {
     rep.markers.forEach((mk) => {
       ctx.save();
       ctx.beginPath(); ctx.arc(toX(mk.x), toY(mk.y), Math.max(5, mk.r * pxPerMm), 0, Math.PI * 2);
@@ -1258,7 +1258,7 @@ async function applyTemplate(tplId) {
   state.faces.front = { items: [], selectedId: null };
   state.faces.back = { items: [], selectedId: null };
   if (t.icon) state.faces.front.items.push(makeIconItem(t.icon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
-  if (t.text) await addTextItem("front", t.text, "straight", { fontId: "narrow", allowWasmLazy: false });
+  if (t.text) await addTextItem("front", t.text, "straight", { fontId: "harmony", wMm: 20.0, allowWasmLazy: false });
   if (state.faces.front.items.length > 1) autoArrangeFace("front");
   if (t.backQr) addQrItem("back", "https://elegoo.com", "square");
   else if (t.icon) state.faces.back.items.push(makeIconItem(t.icon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
@@ -1482,7 +1482,7 @@ function bindEvents() {
   };
 
   $("#btnCoinRef").onclick = () => { state.showCoinRef = !state.showCoinRef; $("#btnCoinRef").classList.toggle("active", state.showCoinRef); draw2D(); };
-  $("#issueChipBtn").onclick = () => gotoStep(4);
+  $("#issueChipBtn").onclick = () => { state.showMarkers = !state.showMarkers; draw2D(); if (state.step !== 4) gotoStep(4); };
   $("#emptyFacePrompt").onclick = () => gotoStep(2);
 
   // Flip chip
@@ -1575,9 +1575,18 @@ function bindEvents() {
       applyVectorizedImage(b.dataset.logoLabel || "ELEGOO");
     };
   });
+  $$("[data-sfilter]").forEach((fb) => {
+    fb.onclick = () => {
+      const cat = fb.dataset.sfilter;
+      $$("[data-sfilter]").forEach((x) => x.classList.toggle("active", x === fb));
+      $$("[data-sample]").forEach((card) => {
+        card.classList.toggle("hidden", cat !== "all" && card.dataset.scat !== cat);
+      });
+    };
+  });
   $$("[data-sample]").forEach((b) => {
     b.onclick = async () => {
-      const url = `./samples/${b.dataset.sample}`;
+      const url = `./samples/${b.dataset.sample}?v=2`;
       const loaded = await loadImageToCanvas(url, 640);
       state.vecImage = { ...state.vecImage, imageData: loaded.imageData, width: loaded.width, height: loaded.height, mode: "color", removeBg: true, bgPickRgb: null };
       $("#chkVecRemoveBg").checked = true;

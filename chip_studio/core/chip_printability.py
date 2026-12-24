@@ -76,18 +76,18 @@ def _check_thin_features(geom, radius_probe: float) -> Tuple[bool, List[Tuple[fl
         # Whole feature disappeared under erosion -> definitely thin!
         pts = [(p.representative_point().x, p.representative_point().y) for p in _iter_polys(geom)[:4]]
         return True, pts
-    rebuilt = _safe_poly(eroded.buffer(radius_probe * 1.06))
+    rebuilt = _safe_poly(eroded.buffer(radius_probe * 1.06, join_style="mitre", mitre_limit=2.0))
     removed = _safe_poly(_safe_diff(geom, rebuilt)) if rebuilt is not None else geom
     if removed is None:
         return False, []
 
-    thin_polys = [p for p in _iter_polys(removed) if p.area >= 0.08]
+    thin_polys = [p for p in _iter_polys(removed) if p.area >= 0.14]
     if not thin_polys:
         return False, []
     thin_polys.sort(key=lambda p: p.area, reverse=True)
-    # Require meaningful total lost area or distinct narrow stroke
+    # Require meaningful total lost area or distinct narrow stroke (ignore tiny sharp corner nibs)
     total_lost = sum(p.area for p in thin_polys)
-    if total_lost < 0.16 and thin_polys[0].area < 0.12:
+    if total_lost < 0.28 and thin_polys[0].area < 0.20:
         return False, []
     pts = [(float(p.representative_point().x), float(p.representative_point().y)) for p in thin_polys[:6]]
     return True, pts
@@ -100,13 +100,15 @@ def _check_narrow_gaps(geoms: List[Polygon | MultiPolygon], gap_probe: float) ->
     merged = _safe_poly(_safe_union(geoms))
     if merged is None:
         return False, []
-    closed = _safe_poly(merged.buffer(gap_probe).buffer(-gap_probe))
+    closed = _safe_poly(
+        merged.buffer(gap_probe, join_style="mitre", mitre_limit=2.0).buffer(-gap_probe, join_style="mitre", mitre_limit=2.0)
+    )
     if closed is None:
         return False, []
     bridged = _safe_poly(_safe_diff(closed, merged))
     if bridged is None:
         return False, []
-    gap_polys = [p for p in _iter_polys(bridged) if p.area >= 0.08]
+    gap_polys = [p for p in _iter_polys(bridged) if p.area >= 0.15]
     if not gap_polys:
         return False, []
     gap_polys.sort(key=lambda p: p.area, reverse=True)

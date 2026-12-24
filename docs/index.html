@@ -229,7 +229,7 @@
     overflow: hidden;
   }
   .panel-header {
-    padding: 14px 16px 12px;
+    padding: 10px 15px 9px;
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
@@ -258,13 +258,13 @@
   .panel-scroll {
     flex: 1;
     overflow-y: auto;
-    padding: 10px 14px 10px;
+    padding: 8px 13px 8px;
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 6px;
   }
   .panel-footer {
-    padding: 10px 15px 12px;
+    padding: 7px 14px 8px;
     border-top: 1px solid var(--border);
     background: rgba(24, 22, 20, 0.85);
     display: flex;
@@ -322,7 +322,7 @@
   .preset-btn.active { background: #3b3530; color: var(--text); font-weight: 600; }
 
   /* Sections & visual option tile grids (like Make My Vase shape cards!) */
-  .section { display: flex; flex-direction: column; gap: 8px; }
+  .section { display: flex; flex-direction: column; gap: 5px; }
   .section-head {
     display: flex;
     align-items: center;
@@ -343,11 +343,95 @@
     gap: 5px;
   }
   .tile-grid-5 .opt-tile {
-    padding: 6px 2px 5px;
-    gap: 3px;
-    font-size: 10px;
+    padding: 4px 3px 5px;
+    gap: 4px;
+    font-size: 11px;
   }
   .tile-grid-5 .opt-tile svg { width: 26px; height: 20px; }
+  .opt-tile.style-thumb {
+    overflow: hidden;
+  }
+  .style-thumb-img {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    border-radius: 6px;
+    display: block;
+    background: #2c2926;
+    border: 1px solid rgba(255, 246, 232, 0.08);
+    transition: transform 0.16s ease, border-color 0.14s ease, filter 0.14s ease;
+    filter: brightness(0.92);
+  }
+  .opt-tile.style-thumb:hover .style-thumb-img {
+    filter: brightness(1.02);
+    transform: scale(1.03);
+  }
+  .opt-tile.style-thumb.active {
+    border-color: var(--gold);
+    background: linear-gradient(180deg, rgba(201, 156, 82, 0.14) 0%, #352f2a 100%);
+    box-shadow: 0 0 0 1px rgba(201, 156, 82, 0.25);
+  }
+  .opt-tile.style-thumb.active .style-thumb-img {
+    filter: brightness(1.04);
+    border-color: rgba(245, 239, 230, 0.26);
+  }
+
+  /* Guide modal hero showcase */
+  .guide-hero {
+    position: relative;
+    flex-shrink: 0;
+    border-radius: 11px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    background: #181614;
+    width: 100%;
+    height: 224px;
+  }
+  .guide-hero img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .guide-hero-caption {
+    position: absolute;
+    inset: auto 0 0 0;
+    padding: 26px 14px 11px;
+    background: linear-gradient(180deg, transparent 0%, rgba(16, 14, 12, 0.88) 100%);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .guide-hero-caption strong {
+    font-size: 13px;
+    color: var(--text);
+    font-weight: 700;
+  }
+  .guide-hero-caption span {
+    font-size: 11.5px;
+    color: #e6c687;
+    white-space: nowrap;
+  }
+  .step-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+  .step-num-dot {
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+    background: rgba(201, 156, 82, 0.18);
+    border: 1px solid rgba(201, 156, 82, 0.55);
+    color: #f0d49c;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
 
   /* Beard Color Swatches */
   .swatch-row {
@@ -357,7 +441,7 @@
     gap: 6px;
     background: var(--panel-elev);
     border-radius: 10px;
-    padding: 7px 10px;
+    padding: 5px 10px;
   }
   .swatch-label { font-size: 11.5px; font-weight: 600; color: var(--text-dim); white-space: nowrap; }
   .swatch-list { display: flex; align-items: center; gap: 6px; }
@@ -407,18 +491,18 @@
     background: var(--panel-elev);
     border: 1.5px solid transparent;
     border-radius: 10px;
-    padding: 7px 6px 6px;
+    padding: 4px 5px 4px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     cursor: pointer;
     color: var(--text-dim);
     font-size: 11px;
     font-weight: 500;
     transition: background 0.14s, border-color 0.14s, color 0.14s;
   }
-  .opt-tile svg { width: 32px; height: 24px; opacity: 0.85; transition: opacity 0.14s; }
+  .opt-tile svg { width: 30px; height: 21px; opacity: 0.85; transition: opacity 0.14s; }
   .opt-tile:hover { background: var(--surface-hover); color: #fff; }
   .opt-tile.active {
     border-color: #f0e6d6;
@@ -443,7 +527,7 @@
     font-size: 12px;
     color: var(--text);
     cursor: pointer;
-    padding: 7px 0;
+    padding: 5px 0;
   }
   .toggle + .toggle { border-top: 1px solid rgba(255,255,255,0.06); }
   .toggle input[type="checkbox"] {
@@ -1102,7 +1186,7 @@
     </div>
 
     <div class="panel-scroll">
-      <div id="controlsContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+      <div id="controlsContainer" style="display:flex;flex-direction:column;gap:6px;"></div>
 
       <div class="info-card">
         <div class="kv-table" id="statGrid"></div>
@@ -1186,6 +1270,14 @@
       <button class="modal-close" onclick="toggleGuideModal(false)">关闭</button>
     </div>
 
+    <div class="guide-hero">
+      <img src="./assets/guide_hot_water.webp?v=1" alt="70°C 热水定型示意图" />
+      <div class="guide-hero-caption">
+        <strong>70°C 温水定型工艺</strong>
+        <span>浸 3 秒软化 · 过冷水 5 秒锁形</span>
+      </div>
+    </div>
+
     <div class="guide-grid">
       <div class="guide-box">
         <h4>固定佩戴</h4>
@@ -1198,12 +1290,12 @@
     </div>
 
     <div class="step-list">
-      <div class="step-item"><strong>1. 剪除牺牲墙</strong> — 打印完成后，用斜口钳贴着 0.65 mm 双圈牺牲墙内侧根部齐边剪下，避免硬扯拉断细丝。</div>
-      <div class="step-item"><strong>2. 卡入弧面分流塞</strong> — 将治具中的弧面塞块（已按脸宽留 1.5 mm 松量并带导角）从内侧轻松卡进嘴洞，倒 V 脊对准人中，防止热水塑形时上唇胡须下塌封口。</div>
-      <div class="step-item"><strong>3. 70°C 热水浸 3 秒</strong> — 用 68–75°C 热水整副浸入 3 秒，物理控温不会融化粘连，细丝受热均匀。</div>
-      <div class="step-item"><strong>4. 分缝与顺毛</strong> — 趁热沿分流塞 V 脊将上唇胡须向两侧轻抹展开，再用宽齿梳从上往下贴弧轻梳 2–3 次。</div>
-      <div class="step-item"><strong>5. 卷尾与冷水定型</strong> — 下巴发尾轻绕 Ø12 mm 卷毛棒 2 秒，随后整副过冷水 5 秒锁定形状，取下塞块穿耳绳即可。</div>
-      <div class="step-item"><strong>可选 · 加长片贴合组装</strong> — 单独打印加长片并剪墙定型后，将顶边光滑的内侧搭接背板紧贴在主胡须下巴内壁（无脆弱卡脚、主胡须无开槽）；可贴一条双面纳米胶/魔术贴（随时可拆换短胡子），或涂少许热熔胶/502 永久粘牢。</div>
+      <div class="step-item"><span class="step-num-dot">1</span><div><strong>剪除牺牲墙</strong> — 打印完成后，用斜口钳贴着 0.65 mm 双圈牺牲墙内侧根部齐边剪下，避免硬扯拉断细丝。</div></div>
+      <div class="step-item"><span class="step-num-dot">2</span><div><strong>卡入弧面分流塞</strong> — 将治具中的弧面塞块（已按脸宽留 1.5 mm 松量并带导角）从内侧轻松卡进嘴洞，倒 V 脊对准人中，防止热水塑形时上唇胡须下塌封口。</div></div>
+      <div class="step-item"><span class="step-num-dot">3</span><div><strong>70°C 热水浸 3 秒</strong> — 用 68–75°C 热水整副浸入 3 秒，物理控温不会融化粘连，细丝受热均匀。</div></div>
+      <div class="step-item"><span class="step-num-dot">4</span><div><strong>分缝与顺毛</strong> — 趁热沿分流塞 V 脊将上唇胡须向两侧轻抹展开，再用宽齿梳从上往下贴弧轻梳 2–3 次。</div></div>
+      <div class="step-item"><span class="step-num-dot">5</span><div><strong>卷尾与冷水定型</strong> — 下巴发尾轻绕 Ø12 mm 卷毛棒 2 秒，随后整副过冷水 5 秒锁定形状，取下塞块穿耳绳即可。</div></div>
+      <div class="step-item"><span class="step-num-dot">+</span><div><strong>可选 · 加长片贴合组装</strong> — 单独打印加长片并剪墙定型后，将顶边光滑的内侧搭接背板紧贴在主胡须下巴内壁（无脆弱卡脚、主胡须无开槽）；可贴一条双面纳米胶/魔术贴（随时可拆换短胡子），或涂少许热熔胶/502 永久粘牢。</div></div>
     </div>
   </div>
 </div>
@@ -1623,12 +1715,12 @@ function renderControls() {
   const curLen = detectBeardLength();
   const curDen = detectBeardDensity();
 
-  const styleIcons = {
-    santa:    `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5c2.5 1 6 2 10 2s7.5-1 10-2c0 9-4 15-10 15S8 14 8 5z"/><path d="M12 8c2 1.8 4 1.8 6 0 2 1.8 4 1.8 6 0"/></svg>`,
-    mustache: `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12c2 3 6 3 9 0 2-2 3-2 3-2s1 0 3 2c3 3 7 3 9 0"/><path d="M7 13c3 2.5 6.5 2 11-.8 4.5 2.8 8 3.3 11 .8" opacity="0.6"/></svg>`,
-    goatee:   `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6c2 1.2 4 1.2 6 0 2 1.2 4 1.2 6 0"/><path d="M12 10h12l-6 11-6-11z"/></svg>`,
-    viking:   `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5h20v8l-6 8-4-6-4 6-6-8V5z"/><path d="M18 11v4"/></svg>`,
-    stubble:  `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M9 6v5a9 9 0 0 0 18 0V6"/><path d="M12 14v1.5M15 16v1.5M18 16.5v1.5M21 16v1.5M24 14v1.5"/></svg>`,
+  const styleThumbs = {
+    santa:    "./assets/beard_santa.webp?v=1",
+    mustache: "./assets/beard_mustache.webp?v=1",
+    goatee:   "./assets/beard_goatee.webp?v=1",
+    viking:   "./assets/beard_viking.webp?v=1",
+    stubble:  "./assets/beard_stubble.webp?v=1",
   };
   const sizeIcons = {
     kids:  `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 7v4a6 6 0 0 0 12 0V7"/><path d="M14 14l4 3 4-3"/></svg>`,
@@ -1652,7 +1744,7 @@ function renderControls() {
     <div class="section-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 9c3 0 5-2 8-2s5 2 8 2c0 7-3.5 11-8 11S4 16 4 9z"/></svg><span>胡须款式</span></div>
     <div class="tile-grid-5">
       ${Object.entries(BEARD_STYLES).map(([k, cfg]) =>
-        `<button type="button" class="opt-tile ${curStyle === k ? "active" : ""}" onclick="setBeardStyle('${k}')">${styleIcons[k] || ""}<span>${cfg.label}</span></button>`
+        `<button type="button" class="opt-tile style-thumb ${curStyle === k ? "active" : ""}" onclick="setBeardStyle('${k}')"><img class="style-thumb-img" src="${styleThumbs[k] || ""}" alt="${cfg.label}" loading="eager" /><span>${cfg.label}</span></button>`
       ).join("")}
     </div>
   `;

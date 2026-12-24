@@ -31,11 +31,19 @@ def main():
     os.makedirs(DOCS_CORE, exist_ok=True)
     shutil.copy2(os.path.join(SRC_STUDIO, "web", "index.html"), os.path.join(DOCS_DIR, "index.html"))
     shutil.copy2(os.path.join(SRC_STUDIO, "web", "py_worker.js"), os.path.join(DOCS_DIR, "py_worker.js"))
+    src_assets = os.path.join(SRC_STUDIO, "web", "assets")
+    dst_assets = os.path.join(DOCS_DIR, "assets")
+    asset_count = 0
+    if os.path.isdir(src_assets):
+        if os.path.exists(dst_assets):
+            shutil.rmtree(dst_assets)
+        shutil.copytree(src_assets, dst_assets)
+        asset_count = sum(len(fns) for _, _, fns in os.walk(dst_assets))
     for fname in CORE_FILES:
         shutil.copy2(os.path.join(SRC_STUDIO, "core", fname), os.path.join(DOCS_CORE, fname))
     with open(os.path.join(DOCS_DIR, ".nojekyll"), "w", encoding="utf-8") as f:
         f.write("")
-    print(f"Built GitHub Pages bundle in {DOCS_DIR} ({len(CORE_FILES) + 3} files)")
+    print(f"Built GitHub Pages bundle in {DOCS_DIR} ({len(CORE_FILES) + 3 + asset_count} files, {asset_count} assets)")
 
 
 if __name__ == "__main__":

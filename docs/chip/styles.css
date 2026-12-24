@@ -590,8 +590,27 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .sub-tab.active { background: var(--bg-card); color: var(--text); box-shadow: var(--sh-card); }
 
-.src-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.src-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
 .src-pane { display: flex; flex-direction: column; gap: 8px; }
+/* When vectorization editor opens, keep both samples and color bar cleanly visible with zero overlap */
+#srcPanelUpload:has(.vec-confirm-box:not(.hidden)) { gap: 6px; }
+#srcPanelUpload:has(.vec-confirm-box:not(.hidden)) .good-bad-row { display: none; }
+#srcPanelUpload:has(.vec-confirm-box:not(.hidden)) .dropzone { padding: 7px 10px; }
+#srcPanelUpload:has(.vec-confirm-box:not(.hidden)) .sample-gallery {
+  max-height: 112px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+#srcPanelUpload:has(.vec-confirm-box:not(.hidden)) .vec-confirm-box { flex-shrink: 0; }
 .src-row-top { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-2); }
 .tiny-toggle-btn {
   height: 28px;
@@ -670,24 +689,56 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .logo-pick-btn:hover { border-color: var(--brand); background: var(--brand-soft); }
 .logo-pick-btn img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
 
+.sample-row-head {
+  margin-top: 2px;
+}
+.sample-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--bg-muted);
+  border-radius: var(--r-full);
+  padding: 2px;
+}
+.tiny-filter-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-full);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  transition: all 140ms ease-out;
+}
+.tiny-filter-btn.active {
+  background: var(--bg-card);
+  color: var(--text);
+  box-shadow: var(--sh-card);
+}
+
 .sample-gallery {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
 }
 .sample-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
-  padding: 4px;
+  padding: 3px 3px 2px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
+  box-shadow: var(--sh-card);
+  transition: border-color 140ms ease-out, transform 140ms ease-out, box-shadow 140ms ease-out;
 }
-.sample-card:hover { border-color: var(--brand); }
-.sample-card img { width: 100%; height: 44px; object-fit: contain; border-radius: 4px; background: #fff; }
-.sample-card span { font-size: 12px; color: var(--text-2); }
+.sample-card:hover {
+  border-color: var(--brand);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.08);
+}
+.sample-card img { width: 100%; height: 42px; object-fit: contain; border-radius: 5px; background: #fff; }
+.sample-card span { font-size: 12px; color: var(--text-2); line-height: 1.25; }
 
 .vec-confirm-box {
   background: var(--bg-card);
@@ -760,6 +811,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 /* Face Elements Strip */
 .elements-dock {
+  flex-shrink: 0;
   border-top: 1px solid var(--border);
   padding-top: 10px;
   display: flex;

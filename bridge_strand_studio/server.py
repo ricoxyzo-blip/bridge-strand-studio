@@ -242,6 +242,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_bytes(f.read(), "text/html; charset=utf-8")
             return
 
+        if path.startswith("/assets/"):
+            assets_root = os.path.realpath(os.path.join(WEB_DIR, "assets"))
+            rel = path[len("/assets/"):].lstrip("/\\")
+            target = os.path.realpath(os.path.join(assets_root, rel))
+            if target.startswith(assets_root + os.sep) and os.path.isfile(target):
+                ext = os.path.splitext(target)[1].lower()
+                mime_map = {
+                    ".webp": "image/webp",
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".svg": "image/svg+xml",
+                }
+                with open(target, "rb") as f:
+                    self._send_bytes(f.read(), mime_map.get(ext, "application/octet-stream"))
+                return
+            self._send_json({"error": "Asset not found"}, 404)
+            return
+
         if path == "/api/health":
             self._send_json({"ok": True, "service": "Bridge-Strand Studio"})
             return

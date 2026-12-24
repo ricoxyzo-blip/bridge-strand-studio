@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>造物工坊 · 3D 打印生成器导航</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23191816'/%3E%3Cpath d='M32 13l17 9.8v19.6L32 52.2 15 42.4V22.8z' fill='none' stroke='%23c89a5b' stroke-width='4' stroke-linejoin='round'/%3E%3Cpath d='M15 22.8L32 32.6l17-9.8M32 32.6v19.6' fill='none' stroke='%23f4f1ea' stroke-width='3.5' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    --bg: #0f0f0e;
+    --bg-top: #1a1815;
+    --card: #171614;
+    --card-hover: #1c1b18;
+    --border: rgba(244, 240, 232, 0.085);
+    --border-hover: rgba(244, 240, 232, 0.22);
+    --text: #f4f0e8;
+    --text-dim: #b4ada1;
+    --muted: #847d72;
+    --brass: #c99a56;
+    --beard: #c95a5a;
+    --chip: #359d70;
+    --unicorn: #2f9e93;
+    --splitter: #6298d4;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    min-height: 100%;
+    background:
+      radial-gradient(ellipse 85% 48% at 50% -8%, rgba(201, 154, 86, 0.095) 0%, transparent 62%),
+      radial-gradient(ellipse 100% 60% at 50% 0%, var(--bg-top) 0%, var(--bg) 72%);
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .shell {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Subtle sticky top bar */
+  .topbar {
+    height: 58px;
+    padding: 0 32px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(15, 15, 14, 0.72);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    text-decoration: none;
+    color: var(--text);
+  }
+
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: linear-gradient(145deg, #25221e 0%, #171614 100%);
+    border: 1px solid rgba(201, 154, 86, 0.34);
+    box-shadow: inset 0 1px 0 rgba(255, 244, 224, 0.12), 0 4px 14px rgba(0, 0, 0, 0.35);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+
+  .brand-sub {
+    font-size: 12px;
+    color: var(--muted);
+    padding-left: 10px;
+    margin-left: 2px;
+    border-left: 1px solid var(--border);
+  }
+
+  .top-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .compat-note {
+    font-size: 12px;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .compat-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--brass);
+    box-shadow: 0 0 8px rgba(201, 154, 86, 0.55);
+  }
+
+  .ghost-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 13px;
+    border-radius: 999px;
+    border: 1px solid rgba(244, 240, 232, 0.16);
+    background: rgba(244, 240, 232, 0.04);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.16s, border-color 0.16s, transform 0.16s;
+  }
+
+  .ghost-btn:hover {
+    background: rgba(244, 240, 232, 0.1);
+    border-color: rgba(244, 240, 232, 0.28);
+  }
+
+  .ghost-btn:focus-visible {
+    outline: 2px solid var(--brass);
+    outline-offset: 2px;
+  }
+
+  /* Main Container */
+  .main {
+    flex: 1;
+    width: 100%;
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 30px 32px 22px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 24px;
+  }
+
+  /* Hero Row */
+  .hero-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+
+  .hero-text h1 {
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: -0.028em;
+    line-height: 1.18;
+    background: linear-gradient(180deg, #faf7f2 0%, #cfc7b9 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .hero-text p {
+    margin-top: 6px;
+    font-size: 13px;
+    color: var(--muted);
+    letter-spacing: 0.005em;
+  }
+
+  /* Segmented glass filter bar */
+  .filter-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(255, 250, 242, 0.04);
+    border: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 rgba(255, 248, 235, 0.05);
+  }
+
+  .filter-pill {
+    height: 29px;
+    padding: 0 13px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.16s, color 0.16s;
+    white-space: nowrap;
+  }
+
+  .filter-pill:hover {
+    color: var(--text);
+  }
+
+  .filter-pill.active {
+    background: var(--text);
+    color: #141311;
+    font-weight: 600;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Notice when opened directly via file:// */
+  .proto-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: rgba(201, 154, 86, 0.1);
+    border: 1px solid rgba(201, 154, 86, 0.3);
+    color: #ecd0a4;
+    font-size: 12px;
+  }
+  .proto-banner.show { display: flex; }
+  .proto-banner code {
+    background: rgba(0, 0, 0, 0.38);
+    padding: 2px 6px;
+    border-radius: 5px;
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+  }
+
+  /* 4-Column Portrait Studio Gallery Grid */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 18px;
+  }
+
+  .card {
+    --card-accent: var(--brass);
+    --card-glow: rgba(201, 154, 86, 0.28);
+    display: flex;
+    flex-direction: column;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    overflow: hidden;
+    position: relative;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 248, 235, 0.085),
+      0 14px 36px rgba(0, 0, 0, 0.36);
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 0.28s ease,
+                background-color 0.28s ease,
+                box-shadow 0.28s ease;
+  }
+
+  .card:hover {
+    background: var(--card-hover);
+    border-color: color-mix(in srgb, var(--card-accent) 46%, rgba(244, 240, 232, 0.18));
+    transform: translateY(-5px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 248, 235, 0.15),
+      0 26px 52px rgba(0, 0, 0, 0.52),
+      0 0 0 1px color-mix(in srgb, var(--card-accent) 16%, transparent);
+  }
+
+  .card.hidden-card { display: none; }
+
+  /* Full-bleed Studio Photo Stage with soft bottom fade into card */
+  .card-media {
+    position: relative;
+    height: 316px;
+    background: #262421;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .card-media img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 52%;
+    display: block;
+    transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .card:hover .card-media img {
+    transform: scale(1.05);
+  }
+
+  /* Seamless photographic dissolve into card obsidian surface */
+  .card-media::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 62px;
+    background: linear-gradient(
+      to bottom,
+      rgba(23, 22, 20, 0) 0%,
+      rgba(23, 22, 20, 0.36) 52%,
+      var(--card) 100%
+    );
+    pointer-events: none;
+    transition: background 0.28s ease;
+  }
+
+  .card:hover .card-media::after {
+    background: linear-gradient(
+      to bottom,
+      rgba(28, 27, 24, 0) 0%,
+      rgba(28, 27, 24, 0.36) 52%,
+      var(--card-hover) 100%
+    );
+  }
+
+  /* Single subtle glass pill ONLY for local-only tool */
+  .local-pill {
+    position: absolute;
+    top: 13px;
+    right: 13px;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: rgba(15, 16, 19, 0.62);
+    border: 1px solid rgba(142, 188, 240, 0.34);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #b7d6f7;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .local-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #7db4f0;
+  }
+
+  /* Editorial Card Body */
+  .card-body {
+    flex: 1;
+    padding: 0 20px 18px;
+    margin-top: -10px;
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .card-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+  }
+
+  .card-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-dim);
+  }
+
+  .kicker-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--card-accent);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--card-accent) 70%, transparent);
+    flex-shrink: 0;
+  }
+
+  .port-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s, border-color 0.15s;
+  }
+  .port-btn:hover {
+    color: var(--text);
+    background: rgba(244, 240, 232, 0.06);
+    border-color: var(--border);
+  }
+
+  .card-title {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.018em;
+    color: var(--text);
+    line-height: 1.28;
+  }
+
+  .card-desc {
+    margin-top: 7px;
+    font-size: 12.5px;
+    color: #9e968a;
+    line-height: 1.6;
+    min-height: 40px;
+  }
+
+  .card-footer {
+    margin-top: auto;
+    padding-top: 15px;
+    border-top: 1px solid rgba(244, 240, 232, 0.065);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .open-btn {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 38px;
+    padding: 0 14px;
+    border-radius: 11px;
+    background: rgba(244, 240, 232, 0.075);
+    border: 1px solid rgba(244, 240, 232, 0.11);
+    color: var(--text);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+  }
+
+  .card:hover .open-btn {
+    background: var(--text);
+    border-color: var(--text);
+    color: #141311;
+  }
+
+  .open-btn svg {
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .card:hover .open-btn svg {
+    transform: translateX(3px);
+  }
+
+  .open-btn.local-action {
+    background: rgba(98, 152, 212, 0.12);
+    border-color: rgba(98, 152, 212, 0.28);
+    color: #c8e0f9;
+  }
+  .card:hover .open-btn.local-action {
+    background: #6298d4;
+    border-color: #6298d4;
+    color: #0e141c;
+  }
+
+  .open-btn:focus-visible {
+    outline: 2px solid var(--card-accent);
+    outline-offset: 2px;
+  }
+
+  /* Subtle studio footer */
+  .footer {
+    width: 100%;
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 14px 32px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--muted);
+    font-size: 12px;
+    border-top: 1px solid rgba(244, 240, 232, 0.06);
+  }
+
+  .footer code {
+    color: var(--text-dim);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+  }
+
+  .footer-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(8, 8, 7, 0.76);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 60;
+  }
+  .modal-backdrop.open { display: flex; }
+
+  .modal {
+    width: 100%;
+    max-width: 540px;
+    background: #1a1917;
+    border: 1px solid rgba(244, 240, 232, 0.16);
+    border-radius: 18px;
+    box-shadow: 0 32px 80px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+  }
+
+  .modal-head {
+    padding: 16px 22px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .modal-head h2 {
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .close-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .close-btn:hover {
+    color: var(--text);
+    background: rgba(244, 240, 232, 0.08);
+  }
+
+  .modal-body {
+    padding: 16px 22px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .launch-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: 11px;
+    background: #121110;
+    border: 1px solid var(--border);
+  }
+  .launch-meta strong {
+    display: block;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .launch-meta code {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(14px);
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: var(--text);
+    color: #141311;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s;
+    z-index: 80;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* Responsive */
+  @media (max-width: 1100px) {
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card-media { height: 290px; }
+  }
+
+  @media (max-width: 680px) {
+    .topbar { padding: 0 16px; }
+    .brand-sub, .compat-note { display: none; }
+    .main { padding: 20px 16px; }
+    .hero-text h1 { font-size: 24px; }
+    .filter-bar { width: 100%; overflow-x: auto; }
+    .grid { grid-template-columns: 1fr; }
+    .card-media { height: 300px; }
+    .footer { padding: 14px 16px 20px; flex-direction: column; align-items: flex-start; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <a class="brand" href="./">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linejoin="round">
+          <path d="M12 2.5L20.5 7.3v9.4L12 21.5 3.5 16.7V7.3z" stroke="#c99a56"/>
+          <path d="M3.5 7.3L12 12.1l8.5-4.8M12 12.1v9.4" stroke="#f4f0e8"/>
+        </svg>
+      </span>
+      <span class="brand-name">造物工坊</span>
+      <span class="brand-sub">3D 打印参数化工具集</span>
+    </a>
+
+    <div class="top-right">
+      <span class="compat-note"><span class="compat-dot"></span>适配 Elegoo CC2 · A1 mini</span>
+      <button class="ghost-btn" id="openLaunchBtn" type="button">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>本地启动脚本</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="main">
+    <div class="hero-row">
+      <div class="hero-text">
+        <h1>选一个工坊，直接出 3MF</h1>
+        <p>4 款参数化生成器 · 3 款浏览器免安装直用，1 款本机离线处理大模型</p>
+      </div>
+
+      <nav class="filter-bar" aria-label="按工艺筛选">
+        <button class="filter-pill active" data-filter="all" type="button">全部</button>
+        <button class="filter-pill" data-filter="bridging" type="button">免支撑</button>
+        <button class="filter-pill" data-filter="multicolor" type="button">多色平嵌</button>
+        <button class="filter-pill" data-filter="mechanical" type="button">机械拼装</button>
+        <button class="filter-pill" data-filter="local" type="button">本地离线</button>
+      </nav>
+    </div>
+
+    <div class="proto-banner" id="protoBanner">
+      <span>当前通过本地文件直接打开，浏览器会拦截在线 3D 引擎。请双击仓库根目录的 <code>启动导航页.bat</code> 从本地服务打开。</span>
+      <button class="ghost-btn" id="copyHubBatBtn" type="button">复制启动脚本</button>
+    </div>
+
+    <section class="grid" id="toolGrid">
+      <!-- 1. Beard Studio -->
+      <article class="card" style="--card-accent: var(--beard);" data-tags="bridging">
+        <div class="card-media">
+          <img src="./assets/cover_beard.webp" alt="胡须造型工坊成品预览" loading="eager" />
+        </div>
+        <div class="card-body">
+          <div class="card-meta">
+            <span class="card-kicker"><span class="kicker-dot"></span>可穿戴 · 桥接细丝</span>
+            <button class="port-btn" data-copy="启动模型生成器.bat" type="button" title="点击复制本地启动脚本">:8765</button>
+          </div>
+          <h2 class="card-title">胡须造型工坊</h2>
+          <p class="card-desc">5 款真人体包裹式胡须，内置头模试戴、热水定型模拟与配套定型治具。</p>
+          <div class="card-footer">
+            <a class="open-btn" href="../index.html">
+              <span>打开工坊</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+          </div>
+        </div>
+      </article>
+
+      <!-- 2. Chip Studio -->
+      <article class="card" style="--card-accent: var(--chip);" data-tags="multicolor">
+        <div class="card-media">
+          <img src="./assets/cover_chip.webp" alt="筹码工坊成品预览" loading="eager" />
+        </div>
+        <div class="card-body">
+          <div class="card-meta">
+            <span class="card-kicker"><span class="kicker-dot"></span>桌游计分 · 多色平嵌</span>
+            <button class="port-btn" data-copy="chip_studio\启动筹码工坊.bat" type="button" title="点击复制本地启动脚本">:8770</button>
+          </div>
+          <h2 class="card-title">筹码工坊</h2>
+          <p class="card-desc">可叠放多色筹码与纪念币，支持弧形排字、图片转矢量与硬币暗槽暂停。</p>
+          <div class="card-footer">
+            <a class="open-btn" href="../chip/">
+              <span>打开工坊</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+          </div>
+        </div>
+      </article>
+
+      <!-- 3. Gear Unicorn Studio -->
+      <article class="card" style="--card-accent: var(--unicorn);" data-tags="mechanical bridging">
+        <div class="card-media">
+          <img src="./assets/cover_unicorn.webp" alt="齿轮飞马工坊装配预览" loading="eager" />
+        </div>
+        <div class="card-body">
+          <div class="card-meta">
+            <span class="card-kicker"><span class="kicker-dot"></span>联动机构 · 免胶卡扣</span>
+            <button class="port-btn" data-copy="gear_unicorn_studio\启动齿轮飞马工坊.bat" type="button" title="点击复制本地启动脚本">:8790</button>
+          </div>
+          <h2 class="card-title">齿轮飞马工坊</h2>
+          <p class="card-desc">可实时试玩扑翼传动的机械独角兽，自由调配合松紧并输出 5 盘分色 3MF。</p>
+          <div class="card-footer">
+            <a class="open-btn" href="../unicorn/">
+              <span>打开工坊</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+          </div>
+        </div>
+      </article>
+
+      <!-- 4. Model Splitter -->
+      <article class="card" style="--card-accent: var(--splitter);" data-tags="local mechanical">
+        <div class="card-media">
+          <img src="./assets/cover_splitter.webp" alt="智能拆件工坊防呆桩位拆件预览" loading="eager" />
+          <span class="local-pill"><span class="local-dot"></span>仅限本地</span>
+        </div>
+        <div class="card-body">
+          <div class="card-meta">
+            <span class="card-kicker"><span class="kicker-dot"></span>LCD 树脂 · 本机离线</span>
+            <button class="port-btn" data-copy="model_splitter\启动智能拆件工坊.bat" type="button" title="点击复制本地启动脚本">:8788</button>
+          </div>
+          <h2 class="card-title">智能拆件工坊</h2>
+          <p class="card-desc">本机离线拆解大型 STL / 3MF，支持彩图分色切割、防呆对齐桩与公差销条。</p>
+          <div class="card-footer">
+            <a class="open-btn local-action" href="http://127.0.0.1:8788" target="_blank" rel="noopener">
+              <span>打开本地服务</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </a>
+          </div>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>本地一键入口：双击 <code>启动导航页.bat</code></span>
+    <div class="footer-right">
+      <span>所有模型均在本地计算</span>
+      <span>·</span>
+      <span>支持 ElegooSlicer / OrcaSlicer / Bambu Studio</span>
+    </div>
+  </footer>
+</div>
+
+<!-- Local Launch Modal -->
+<div class="modal-backdrop" id="launchModal" role="dialog" aria-modal="true" aria-labelledby="launchModalTitle">
+  <div class="modal">
+    <div class="modal-head">
+      <h2 id="launchModalTitle">本地一键启动脚本</h2>
+      <button class="close-btn" id="closeLaunchBtn" type="button" aria-label="关闭">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="launch-item">
+        <div class="launch-meta">
+          <strong>统一导航页（推荐，含前三款工坊）</strong>
+          <code>启动导航页.bat · http://127.0.0.1:8760/hub/</code>
+        </div>
+        <button class="ghost-btn" data-copy="启动导航页.bat" type="button">复制</button>
+      </div>
+      <div class="launch-item">
+        <div class="launch-meta">
+          <strong>胡须造型工坊（独立服务）</strong>
+          <code>启动模型生成器.bat · :8765</code>
+        </div>
+        <button class="ghost-btn" data-copy="启动模型生成器.bat" type="button">复制</button>
+      </div>
+      <div class="launch-item">
+        <div class="launch-meta">
+          <strong>筹码工坊（独立服务）</strong>
+          <code>chip_studio\启动筹码工坊.bat · :8770</code>
+        </div>
+        <button class="ghost-btn" data-copy="chip_studio\启动筹码工坊.bat" type="button">复制</button>
+      </div>
+      <div class="launch-item">
+        <div class="launch-meta">
+          <strong>齿轮飞马工坊（独立服务）</strong>
+          <code>gear_unicorn_studio\启动齿轮飞马工坊.bat · :8790</code>
+        </div>
+        <button class="ghost-btn" data-copy="gear_unicorn_studio\启动齿轮飞马工坊.bat" type="button">复制</button>
+      </div>
+      <div class="launch-item">
+        <div class="launch-meta">
+          <strong>智能拆件工坊（仅本机运行）</strong>
+          <code>model_splitter\启动智能拆件工坊.bat · :8788</code>
+        </div>
+        <button class="ghost-btn" data-copy="model_splitter\启动智能拆件工坊.bat" type="button">复制</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite">已复制</div>
+
+<script>
+(() => {
+  if (location.protocol === "file:") {
+    document.getElementById("protoBanner").classList.add("show");
+  }
+
+  const pills = Array.from(document.querySelectorAll(".filter-pill"));
+  const cards = Array.from(document.querySelectorAll(".card"));
+  pills.forEach(pill => {
+    pill.addEventListener("click", () => {
+      const f = pill.dataset.filter;
+      pills.forEach(p => p.classList.toggle("active", p === pill));
+      cards.forEach(card => {
+        const tags = (card.dataset.tags || "").split(/\s+/);
+        card.classList.toggle("hidden-card", f !== "all" && !tags.includes(f));
+      });
+    });
+  });
+
+  const toastEl = document.getElementById("toast");
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 1900);
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("已复制：" + text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      showToast("已复制：" + text);
+    }
+  }
+
+  document.querySelectorAll("[data-copy]").forEach(btn => {
+    btn.addEventListener("click", () => copyText(btn.dataset.copy));
+  });
+  document.getElementById("copyHubBatBtn").addEventListener("click", () => copyText("启动导航页.bat"));
+
+  const modal = document.getElementById("launchModal");
+  const openBtn = document.getElementById("openLaunchBtn");
+  const closeBtn = document.getElementById("closeLaunchBtn");
+  openBtn.addEventListener("click", () => modal.classList.add("open"));
+  const closeModal = () => {
+    modal.classList.remove("open");
+    openBtn.blur();
+  };
+  closeBtn.addEventListener("click", closeModal);
+  modal.addEventListener("click", e => { if (e.target === modal) closeModal(); });
+  window.addEventListener("keydown", e => { if (e.key === "Escape" && modal.classList.contains("open")) closeModal(); });
+})();
+</script>
+</body>
+</html>

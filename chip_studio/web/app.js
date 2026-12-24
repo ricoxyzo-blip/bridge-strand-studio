@@ -34,14 +34,35 @@ const AUTOSAVE_KEY = "chip_studio_v4_state";
 let _uid = 1;
 const uid = (p = "it") => `${p}_${Date.now().toString(36)}_${(_uid++).toString(36)}`;
 
-/* ---- 8 Authentic Chip Templates (rendered as real thumbnails!) ---- */
+/* ---- 9 Authentic Chip Templates (rendered as real thumbnails!) ---- */
 const TEMPLATE_DEFS = [
   { id: "classic_seg", name: "经典 6 段", rim: "segments", rimCount: 6, ring: "dashes", hole: "none", paletteId: "obsidian_gold", icon: "compass", text: "MAKER", thumbTxt: "M", backQr: false },
+  {
+    id: "round_keyring",
+    name: "圆角钥匙扣",
+    rim: "five_band",
+    rimCount: 5,
+    rimWidth: 5.5,
+    ring: "accent_bars",
+    hole: "inner_hole",
+    holeD: 3.2,
+    edgeProfile: "round",
+    chamfer: 0.6,
+    groove: 0.5,
+    inlayDepth: 1.2,
+    paletteId: "maker_orange",
+    slots: { base: 0, core: 2, rim_a: 2, rim_b: 0, inner_ring: 1 },
+    icon: "infinity",
+    text: "",
+    backText: "MAKER",
+    thumbTxt: "J",
+    backQr: false,
+  },
   { id: "maker_dot", name: "半圆波点", rim: "semicircle", rimCount: 12, ring: "none", hole: "outer_lug", paletteId: "maker_orange", icon: "infinity", text: "2026", thumbTxt: "26", backQr: false },
   { id: "gear_emblem", name: "细齿齿轮", rim: "gear", rimCount: 16, ring: "dots", hole: "none", paletteId: "felt_gold", icon: "crown", text: "CLUB", thumbTxt: "C", backQr: false },
   { id: "double_stripe", name: "双条纹", rim: "double_ring", rimCount: 8, ring: "solid", hole: "none", paletteId: "royal_white", icon: "star5", text: "LUCKY", thumbTxt: "L", backQr: false },
   { id: "qr_card", name: "名片码", rim: "segments", rimCount: 6, ring: "dashes", hole: "none", paletteId: "obsidian_gold", icon: "compass", text: "ELEGOO", thumbTxt: "QR", backQr: true },
-  { id: "keychain", name: "钥匙扣", rim: "segments", rimCount: 6, ring: "dashes", hole: "inner_hole", paletteId: "jupiter_white_purple", icon: "lotus", text: "", thumbTxt: "K", backQr: true },
+  { id: "keychain", name: "紫色钥匙扣", rim: "segments", rimCount: 6, ring: "dashes", hole: "inner_hole", paletteId: "jupiter_white_purple", icon: "lotus", text: "", thumbTxt: "K", backQr: true },
   { id: "score_set", name: "计分套装", rim: "segments", rimCount: 6, ring: "dashes", hole: "none", paletteId: "tabletop_red", icon: null, text: "100", thumbTxt: "100", isSet: true, backQr: false },
   { id: "minimal", name: "简约光边", rim: "smooth", rimCount: 6, ring: "solid", hole: "none", paletteId: "silver_slate", icon: "shield", text: "", thumbTxt: "S", backQr: false },
 ];
@@ -210,7 +231,165 @@ function computeBBox(layers) {
   if (!isFinite(minX)) return null;
   return { minX, minY, maxX, maxY, cx: (minX + maxX) * 0.5, cy: (minY + maxY) * 0.5, w: maxX - minX, h: maxY - minY };
 }
-const getItemCompiled = (it) => (it.layersRaw || []).map((lr) => ({ slot: lr.slot, paths: transformPaths(lr.paths, it.transform || defaultTf()) }));
+const WARP_MODES = ["straight", "top_arc", "bot_arc", "ring"];
+const WARP_LABELS = { straight: "横排", top_arc: "上弧", bot_arc: "下弧", ring: "一圈" };
+
+function subdivideRing(ring, maxStep = 0.45) {
+  if (!ring || ring.length < 3) return ring || [];
+  const out = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const dist = Math.hypot(dx, dy);
+    const segs = Math.max(1, Math.min(28, Math.ceil(dist / maxStep)));
+    for (let s = 0; s < segs; s++) {
+      const t = s / segs;
+      out.push([a[0] + dx * t, a[1] + dy * t]);
+    }
+  }
+  return out;
+}
+
+function _polyBounds(p) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  (p.outer || []).forEach(([x, y]) => {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  });
+  return { minX, minY, maxX, maxY, cx: (minX + maxX) * 0.5, cy: (minY + maxY) * 0.5, w: maxX - minX, h: maxY - minY };
+}
+
+function warpLayersArc(layersRaw, mode, safeR = 13.7) {
+  if (!mode || mode === "straight" || !layersRaw || !layersRaw.length) return layersRaw;
+  const bb = computeBBox(layersRaw);
+  if (!bb || bb.w < 0.2 || bb.h < 0.2) return layersRaw;
+
+  // 1) Collect all polygons across layers with layer index, then cluster into rigid glyph groups
+  //    by overlapping X-projection intervals (keeps strokes of i/j/中文汉字 together, separates E-L-E-G-∞!)
+  const items = [];
+  layersRaw.forEach((lr, li) => {
+    (lr.paths || []).forEach((p) => {
+      const pb = _polyBounds(p);
+      if (isFinite(pb.minX) && pb.w > 0.01 && pb.h > 0.01) items.push({ li, p, pb });
+    });
+  });
+  if (!items.length) return layersRaw;
+
+  // Sort left-to-right and merge overlapping / nearly-touching X spans into rigid glyph clusters
+  const sorted = [...items].sort((a, b) => a.pb.minX - b.pb.minX);
+  const gapTol = Math.max(0.08, Math.min(0.28, bb.h * 0.05));
+  const groups = [];
+  sorted.forEach((it) => {
+    const last = groups[groups.length - 1];
+    if (last && it.pb.minX <= last.maxX + gapTol) {
+      last.maxX = Math.max(last.maxX, it.pb.maxX);
+      last.minY = Math.min(last.minY, it.pb.minY);
+      last.maxY = Math.max(last.maxY, it.pb.maxY);
+      last.items.push(it);
+    } else {
+      groups.push({ minX: it.pb.minX, maxX: it.pb.maxX, minY: it.pb.minY, maxY: it.pb.maxY, items: [it] });
+    }
+  });
+  groups.forEach((g) => {
+    g.cx = (g.minX + g.maxX) * 0.5;
+    g.cy = (g.minY + g.maxY) * 0.5;
+    g.w = g.maxX - g.minX;
+    g.h = g.maxY - g.minY;
+  });
+
+  // Choose natural coin-inscription scale & radius (rigid letters stay exact true shape!)
+  const isRigid = groups.length >= 2 && groups.every((g) => g.w <= bb.w * 0.65);
+  const targetBandH = Math.max(2.6, Math.min(4.4, safeR * 0.30));
+  const scale = bb.h > targetBandH ? (targetBandH / bb.h) : 1.0;
+  const effH = bb.h * scale;
+  const effW = bb.w * scale;
+  const spread = isRigid ? 1.12 : 1.0;
+  const rMid = Math.max(effH * 0.75 + 2.8, Math.min(safeR - effH * 0.5 - 0.85, safeR * 0.78));
+
+  const rotatePt = (dx, dy, ang) => {
+    const c = Math.cos(ang), s = Math.sin(ang);
+    return [dx * c - dy * s, dx * s + dy * c];
+  };
+
+  // Rigid glyph placement: ZERO internal stretching, ZERO trapezoid distortion, true circles stay round!
+  const placeRigidRing = (ring, g, arcScale, angleOff, isBottom) => {
+    const gx = (g.cx - bb.cx) * scale * arcScale * spread;
+    const gy = (g.cy - bb.cy) * scale;
+    const th = (gx / rMid) + angleOff;
+    const rCenter = isBottom ? (rMid - gy) : (rMid + gy);
+    const ax = rCenter * Math.sin(th);
+    const ay = isBottom ? (-rCenter * Math.cos(th)) : (rCenter * Math.cos(th));
+    const rot = isBottom ? th : -th;
+    return ring.map(([px, py]) => {
+      const [rx, ry] = rotatePt((px - g.cx) * scale, (py - g.cy) * scale, rot);
+      return [+(ax + rx).toFixed(4), +(ay + ry).toFixed(4)];
+    });
+  };
+
+  // Fallback continuous warp only for a single fused wide silhouette (never used on ELEGOO / multi-letter logos!)
+  const mapWarpRing = (ring, arcScale, angleOff, isBottom) => {
+    const dense = subdivideRing(ring, 0.42);
+    return dense.map(([px, py]) => {
+      const lx = (px - bb.cx) * scale * arcScale;
+      const ly = (py - bb.cy) * scale;
+      const th = (lx / rMid) + angleOff;
+      if (isBottom) {
+        const r = Math.max(0.5, rMid - ly);
+        return [+(r * Math.sin(th)).toFixed(4), +(-r * Math.cos(th)).toFixed(4)];
+      }
+      const r = Math.max(0.5, rMid + ly);
+      return [+(r * Math.sin(th)).toFixed(4), +(r * Math.cos(th)).toFixed(4)];
+    });
+  };
+
+  const outPathsPerLayer = layersRaw.map(() => []);
+
+  if (mode === "ring") {
+    const circ = 2 * Math.PI * rMid;
+    const minGap = 2.8;
+    const spanW = effW * spread;
+    const repeats = Math.max(2, Math.min(4, Math.floor(circ / (spanW + minGap)) || 2));
+    const maxSlotArc = (circ / repeats) - minGap;
+    const arcScale = spanW > maxSlotArc ? Math.max(0.45, maxSlotArc / spanW) : 1.0;
+    for (let ri = 0; ri < repeats; ri++) {
+      const off = ri * ((2 * Math.PI) / repeats);
+      groups.forEach((g) => {
+        g.items.forEach(({ li, p }) => {
+          const fn = isRigid ? (r) => placeRigidRing(r, g, arcScale, off, false) : (r) => mapWarpRing(r, arcScale, off, false);
+          outPathsPerLayer[li].push({ outer: fn(p.outer), holes: (p.holes || []).map(fn) });
+        });
+      });
+    }
+    return layersRaw.map((lr, li) => ({ ...lr, paths: outPathsPerLayer[li] }));
+  }
+
+  const maxArcLen = rMid * Math.PI * 1.38;
+  const spanW = effW * spread;
+  const arcScale = spanW > maxArcLen ? (maxArcLen / spanW) : 1.0;
+  const isBottom = mode === "bot_arc";
+  groups.forEach((g) => {
+    g.items.forEach(({ li, p }) => {
+      const fn = isRigid ? (r) => placeRigidRing(r, g, arcScale, 0, isBottom) : (r) => mapWarpRing(r, arcScale, 0, isBottom);
+      outPathsPerLayer[li].push({ outer: fn(p.outer), holes: (p.holes || []).map(fn) });
+    });
+  });
+  return layersRaw.map((lr, li) => ({ ...lr, paths: outPathsPerLayer[li] }));
+}
+
+function getSafeRadiusEstimate() {
+  if (state.stats?.safe_graphic_radius_mm) return Number(state.stats.safe_graphic_radius_mm);
+  const r = Number(state.spec?.diameter_mm || 40) * 0.5;
+  const rw = Number(state.spec?.rim_width_mm || 4.2);
+  return Math.max(6.5, r - rw - 0.75);
+}
+
+const getItemCompiled = (it) => {
+  const baseLayers = (it.type !== "text" && it.type !== "qr" && it.warp && it.warp !== "straight")
+    ? warpLayersArc(it.layersRaw || [], it.warp, getSafeRadiusEstimate())
+    : (it.layersRaw || []);
+  return baseLayers.map((lr) => ({ slot: lr.slot, paths: transformPaths(lr.paths, it.transform || defaultTf()) }));
+};
 
 function compileFaceLayers(faceKey) {
   const face = getFace(faceKey);
@@ -427,6 +606,23 @@ function drawMiniChip(canvas, opts) {
       const a0 = -Math.PI / 2 + i * (Math.PI / 3) - 0.18;
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R + 1, a0, a0 + 0.36); ctx.closePath(); ctx.fill();
     }
+  } else if (rim === "five_band") {
+    const step = (Math.PI * 2) / 5;
+    const phase = opts.hole === "inner_hole" ? step * 0.5 : 0;
+    for (let i = 0; i < 5; i++) {
+      const aMid = -Math.PI / 2 + phase + i * step;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R + 1, aMid - step * 0.25, aMid + step * 0.25); ctx.closePath(); ctx.fill();
+    }
+    if (opts.ring === "accent_bars") {
+      ctx.strokeStyle = cRing;
+      ctx.lineWidth = Math.max(2, (R - rIn) * 0.30);
+      ctx.lineCap = "butt";
+      const rb = rIn + (R - rIn) * 0.48;
+      for (let i = 0; i < 5; i++) {
+        const aMid = -Math.PI / 2 + phase + i * step;
+        ctx.beginPath(); ctx.arc(cx, cy, rb, aMid - step * 0.12, aMid + step * 0.12); ctx.stroke();
+      }
+    }
   } else if (rim === "semicircle") {
     for (let i = 0; i < 12; i++) {
       const a = -Math.PI / 2 + i * (Math.PI / 6);
@@ -448,6 +644,11 @@ function drawMiniChip(canvas, opts) {
 
   ctx.beginPath(); ctx.arc(cx, cy, rIn, 0, Math.PI * 2);
   ctx.fillStyle = cBase; ctx.fill();
+
+  if (opts.groove) {
+    ctx.beginPath(); ctx.arc(cx, cy, rIn, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(0,0,0,0.45)"; ctx.lineWidth = Math.max(1.2, R * 0.045); ctx.stroke();
+  }
 
   if (opts.ring === "dashes" || opts.ring === "dashed") {
     ctx.strokeStyle = cRing; ctx.lineWidth = Math.max(1.5, R * 0.055);
@@ -548,6 +749,13 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
       const a0 = -Math.PI / 2 + phase + i * step - step * 0.18;
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R + 2, a0, a0 + step * 0.36); ctx.closePath(); ctx.fill();
     }
+  } else if (rim === "five_band") {
+    const step = (Math.PI * 2) / 5;
+    const p5 = state.spec.hole_style === "inner_hole" ? step * 0.5 : 0;
+    for (let i = 0; i < 5; i++) {
+      const aMid = -Math.PI / 2 + p5 + i * step;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R + 2, aMid - step * 0.25, aMid + step * 0.25); ctx.closePath(); ctx.fill();
+    }
   } else if (rim === "semicircle") {
     const n = cnt >= 8 ? cnt : 12;
     const p2 = state.spec.hole_style === "inner_hole" ? Math.PI / n : 0;
@@ -596,9 +804,11 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
     }
   }
 
-  // Reinforced single-color collar around inner keyring hole
-  if (state.spec.hole_style === "inner_hole") {
-    const hy = toY(rMm - 3.6);
+  // Reinforced single-color collar around inner keyring hole (skip intruding into disc when V-groove is active)
+  const hasGroove = Number(state.spec.inner_groove_mm || 0) >= 0.05;
+  const hyMm = rMm - Math.max(1.6, Math.min(2.4, rMm * 0.095)) - (state.spec.hole_diameter_mm || 3.6) * 0.5;
+  if (state.spec.hole_style === "inner_hole" && !hasGroove) {
+    const hy = toY(hyMm);
     ctx.beginPath(); ctx.arc(cx, hy, ((state.spec.hole_diameter_mm || 3.6) * 0.5 + 2.0) * pxPerMm, 0, Math.PI * 2);
     ctx.fillStyle = cRimA; ctx.fill();
   }
@@ -607,16 +817,45 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
   ctx.beginPath(); ctx.arc(cx, cy, rIn, 0, Math.PI * 2);
   ctx.fillStyle = cBase; ctx.fill();
 
-  // Solid eyelet collar over top center edge if inner_hole is active
-  if (state.spec.hole_style === "inner_hole") {
-    const hy = toY(rMm - 3.6);
+  // Solid eyelet collar over top center edge if inner_hole is active (kept clear of V-groove)
+  if (state.spec.hole_style === "inner_hole" && !hasGroove) {
+    const hy = toY(hyMm);
     ctx.beginPath(); ctx.arc(cx, hy, ((state.spec.hole_diameter_mm || 3.6) * 0.5 + 1.8) * pxPerMm, 0, Math.PI * 2);
     ctx.fillStyle = cRimA; ctx.fill();
   }
 
+  // Subtle 45-degree V-groove shading ring right at inner disc / rim seam
+  if (hasGroove) {
+    const gHalf = Math.min(0.65, Number(state.spec.inner_groove_mm || 0.5)) * pxPerMm;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, rIn, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(0,0,0,0.42)"; ctx.lineWidth = Math.max(1.8, gHalf * 1.9); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, rIn + gHalf * 0.85, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255,255,255,0.22)"; ctx.lineWidth = 1.0; ctx.stroke();
+    ctx.restore();
+  }
+
   // Inner decorative ring
   const ir = state.spec.inner_ring_style;
-  if (ir && ir !== "none") {
+  if (ir === "accent_bars") {
+    const rw = state.spec.rim_width_mm || 4.2;
+    const rMidMm = rInMm + rw * 0.46;
+    const barW = Math.max(1.1, Math.min(1.7, rw * 0.27)) * pxPerMm;
+    const nB = rim === "five_band" ? 5 : Math.min(8, cnt);
+    const step = (Math.PI * 2) / nB;
+    const phB = (rim === "five_band" || rim === "segments") && state.spec.hole_style === "inner_hole" ? step * 0.5 : (rim === "five_band" ? 0 : 0);
+    const spanRatio = rim === "five_band" ? 0.22 : 0.14;
+    ctx.save();
+    ctx.strokeStyle = cRing;
+    ctx.lineWidth = barW;
+    ctx.lineCap = "butt";
+    for (let i = 0; i < nB; i++) {
+      const aMid = -Math.PI / 2 + phB + i * step;
+      if (state.spec.hole_style === "inner_hole" && Math.abs(Math.sin(aMid) + 1) < 0.08) continue;
+      ctx.beginPath(); ctx.arc(cx, cy, rMidMm * pxPerMm, aMid - step * spanRatio, aMid + step * spanRatio); ctx.stroke();
+    }
+    ctx.restore();
+  } else if (ir && ir !== "none") {
     const rr = (rInMm + 1.2) * pxPerMm;
     ctx.strokeStyle = cRing;
     ctx.lineWidth = Math.max(2, 1.15 * pxPerMm);
@@ -629,7 +868,7 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
 
   // Inner hole cutout
   if (state.spec.hole_style === "inner_hole") {
-    const hy = toY(rMm - 3.6);
+    const hy = toY(hyMm);
     ctx.beginPath(); ctx.arc(cx, hy, (state.spec.hole_diameter_mm || 3.6) * 0.5 * pxPerMm, 0, Math.PI * 2);
     ctx.fillStyle = "#0B2D24"; ctx.fill();
   }
@@ -726,8 +965,17 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
       ctx.restore();
 
       inlineBar.classList.remove("hidden");
-      inlineBar.style.left = `${Math.max(84, Math.min(w - 84, rx))}px`;
+      inlineBar.style.left = `${Math.max(118, Math.min(w - 118, rx))}px`;
       inlineBar.style.top = `${Math.max(54, y0 - 30)}px`;
+      const warpBtn = $("#ibWarp"), warpSep = $("#ibWarpSep");
+      const canWarp = sel.type !== "qr";
+      warpBtn.classList.toggle("hidden", !canWarp);
+      warpSep.classList.toggle("hidden", !canWarp);
+      if (canWarp) {
+        const curMode = sel.type === "text" ? (sel.meta?.mode || "straight") : (sel.warp || "straight");
+        $("#ibWarpLabel").textContent = WARP_LABELS[curMode] || "横排";
+        warpBtn.classList.toggle("active", curMode !== "straight");
+      }
     } else inlineBar.classList.add("hidden");
   } else inlineBar.classList.add("hidden");
 
@@ -943,7 +1191,8 @@ function updateStatsUI() {
     $("#fullSwapHint").textContent = `侧面贯穿燕尾 · 约 ${est.full_swaps} 次换色`;
   }
   const rimTxt = state.spec.rim_mode === "full" ? "燕尾贯穿芯" : "整圈实心芯";
-  $("#stageSpecBadge").textContent = `${state.spec.diameter_mm} × ${state.spec.thickness_mm.toFixed(1)} mm · ${rimTxt}`;
+  const edgeTxt = state.spec.edge_profile === "round" ? " · 圆角V槽" : "";
+  $("#stageSpecBadge").textContent = `${state.spec.diameter_mm} × ${state.spec.thickness_mm.toFixed(1)} mm${edgeTxt} · ${rimTxt}`;
 
   if (pr) {
     const issues = ["front", "back"].flatMap((fk) => (pr[fk]?.checks || []).filter((c) => c.level !== "pass"));
@@ -989,7 +1238,7 @@ function renderStep1UI() {
   tg.querySelectorAll(".tpl-card").forEach((btn) => {
     const t = TEMPLATE_DEFS.find((x) => x.id === btn.dataset.tpl);
     const p = (state.presets.classic_palettes || []).find((x) => x.id === t.paletteId) || state.presets.classic_palettes[0];
-    drawMiniChip(btn.querySelector("canvas"), { colors: p.colors, slots: p.slots, rim: t.rim, ring: t.ring, hole: t.hole, label: t.thumbTxt || t.text.slice(0, 2) });
+    drawMiniChip(btn.querySelector("canvas"), { colors: p.colors, slots: t.slots || p.slots, rim: t.rim, ring: t.ring, hole: t.hole, groove: Boolean(t.groove), label: t.thumbTxt || t.text.slice(0, 2) });
     btn.onclick = () => applyTemplate(t.id);
   });
 
@@ -1008,6 +1257,26 @@ function renderStep1UI() {
     b.classList.toggle("active", b.dataset.rmode === (state.spec.rim_mode || "eco"));
     b.onclick = () => {
       state.spec.rim_mode = b.dataset.rmode;
+      pushHistory(); renderStep1UI(); scheduleRegenerate(60);
+    };
+  });
+
+  $$("#edgeProfileGrid .pill-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ep === (state.spec.edge_profile || "chamfer"));
+    b.onclick = () => {
+      const isRound = b.dataset.ep === "round";
+      state.spec.edge_profile = b.dataset.ep;
+      state.spec.chamfer_mm = isRound ? 0.6 : 0.4;
+      state.spec.inner_groove_mm = isRound ? 0.5 : 0.0;
+      pushHistory(); renderStep1UI(); draw2D(); scheduleRegenerate(60);
+    };
+  });
+
+  $$("#inlayDepthGrid .pill-btn").forEach((b) => {
+    const curD = Number(state.spec.inlay_depth_mm || 0.8);
+    b.classList.toggle("active", Math.abs(parseFloat(b.dataset.id) - curD) < 0.15);
+    b.onclick = () => {
+      state.spec.inlay_depth_mm = parseFloat(b.dataset.id);
       pushHistory(); renderStep1UI(); scheduleRegenerate(60);
     };
   });
@@ -1249,18 +1518,27 @@ async function applyTemplate(tplId) {
   const palObj = (state.presets.classic_palettes || []).find((x) => x.id === t.paletteId) || state.presets.classic_palettes[0];
   state.spec.rim_style = t.rim;
   state.spec.rim_count = t.rimCount;
+  state.spec.rim_width_mm = t.rimWidth ?? 4.2;
   state.spec.inner_ring_style = t.ring;
   state.spec.hole_style = t.hole;
+  state.spec.hole_diameter_mm = t.holeD ?? 3.6;
+  state.spec.edge_profile = t.edgeProfile ?? "chamfer";
+  state.spec.chamfer_mm = t.chamfer ?? 0.4;
+  state.spec.inner_groove_mm = t.groove ?? 0.0;
+  state.spec.inlay_depth_mm = t.inlayDepth ?? 0.8;
   state.spec.palette = [...palObj.colors];
-  state.spec.slot_map = { ...state.spec.slot_map, ...palObj.slots };
+  state.spec.slot_map = { ...state.spec.slot_map, ...(t.slots || palObj.slots) };
   state.spec.plate_count = 1;
 
   state.faces.front = { items: [], selectedId: null };
   state.faces.back = { items: [], selectedId: null };
-  if (t.icon) state.faces.front.items.push(makeIconItem(t.icon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
+  const frontSlot = t.rim === "five_band" ? (state.spec.slot_map.inner_ring ?? 1) : highContrastSlot(state.spec.slot_map.base, state.spec.palette);
+  if (t.icon) state.faces.front.items.push(makeIconItem(t.icon, frontSlot));
   if (t.text) await addTextItem("front", t.text, "straight", { fontId: "harmony", wMm: 20.0, allowWasmLazy: false });
   if (state.faces.front.items.length > 1) autoArrangeFace("front");
   if (t.backQr) addQrItem("back", "https://elegoo.com", "square");
+  else if (t.backText) await addTextItem("back", t.backText, "straight", { fontId: "harmony", wMm: 20.0, allowWasmLazy: false });
+  else if (t.backIcon) state.faces.back.items.push(makeIconItem(t.backIcon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
   else if (t.icon) state.faces.back.items.push(makeIconItem(t.icon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
   state.faces.front.selectedId = null;
   state.faces.back.selectedId = null;
@@ -1473,12 +1751,17 @@ function bindEvents() {
   $("#btnCloseHelp").onclick = $("#btnHelpOk").onclick = () => $("#helpModal").classList.add("hidden");
   $("#btnCloseDone").onclick = $("#btnDoneOk").onclick = () => $("#doneModal").classList.add("hidden");
   $("#btnDoneShowcase").onclick = exportShowcasePng;
-  $("#btnResetAll").onclick = () => {
+  $("#btnResetAll").onclick = async () => {
     localStorage.removeItem(AUTOSAVE_KEY);
+    state.activeFace = "front";
+    state.plateQueue = [];
+    state.vecImage.imageData = null;
+    $("#vecControlsWrap")?.classList.add("hidden");
     state.spec = structuredClone(state.presets.default_spec);
     $("#helpModal").classList.add("hidden");
-    applyTemplate("classic_seg");
-    toast("已重置");
+    await applyTemplate("classic_seg");
+    gotoStep(1);
+    toast("已重置为默认设计（可按 Ctrl+Z 撤销）");
   };
 
   $("#btnCoinRef").onclick = () => { state.showCoinRef = !state.showCoinRef; $("#btnCoinRef").classList.toggle("active", state.showCoinRef); draw2D(); };
@@ -1505,6 +1788,32 @@ function bindEvents() {
     const i = f.items.findIndex((x) => x.id === f.selectedId);
     const j = i + dir;
     if (i >= 0 && j >= 0 && j < f.items.length) { [f.items[i], f.items[j]] = [f.items[j], f.items[i]]; pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40); }
+  };
+  $("#ibWarp").onclick = async () => {
+    const s = getSelectedItem();
+    if (!s || s.type === "qr") return;
+    if (s.type === "text") {
+      const cur = s.meta?.mode || "straight";
+      const next = WARP_MODES[(WARP_MODES.indexOf(cur) + 1) % WARP_MODES.length];
+      await addTextItem(state.activeFace, s.meta?.text || s.label, next, {
+        fontId: s.meta?.font || state.textFontId,
+        slot: s.layersRaw?.[0]?.slot,
+        updateItem: s,
+        transform: { ...s.transform, x: 0, y: 0, rotateDeg: 0 },
+      });
+      state.txtMode = next;
+      $$("#txtModeBtns .pill-btn").forEach((x) => x.classList.toggle("active", x.dataset.tm === next));
+      pushHistory(); draw2D(); scheduleRegenerate(40);
+      toast(`已切换：${WARP_LABELS[next]}`);
+      return;
+    }
+    const cur = s.warp || "straight";
+    const next = WARP_MODES[(WARP_MODES.indexOf(cur) + 1) % WARP_MODES.length];
+    s.warp = next;
+    s.transform.x = 0; s.transform.y = 0; s.transform.rotateDeg = 0;
+    s.transform.scale = 1.0;
+    pushHistory(); draw2D(); scheduleRegenerate(40);
+    toast(`已切换：${WARP_LABELS[next]}`);
   };
   $("#ibUp").onclick = () => reorder(1);
   $("#ibDown").onclick = () => reorder(-1);

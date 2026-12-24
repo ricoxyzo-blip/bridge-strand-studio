@@ -405,6 +405,16 @@ def build_rim_patterns(
             ang = 90.0 + phase + i * step
             accents.append(_sector_polygon(r_inner - 0.05, radius + 0.5, ang - span * 0.5, ang + span * 0.5, steps=18))
 
+    elif rim_style == "five_band":
+        # Classic 10-division wide rim (5 primary + 5 contrast blocks, 36 deg each)
+        cnt = 5
+        step = 360.0 / cnt
+        span = step * 0.50
+        phase = step * 0.5 if phase_shift_half else 0.0
+        for i in range(cnt):
+            ang = 90.0 + phase + i * step
+            accents.append(_sector_polygon(r_inner - 0.05, radius + 0.5, ang - span * 0.5, ang + span * 0.5, steps=22))
+
     elif rim_style == "semicircle":
         cnt = count if count >= 8 else 12
         step = 360.0 / cnt
@@ -507,6 +517,49 @@ def build_inner_ring_pattern(
     safe_r = max(6.0, r_inner_rim - 0.75)
 
     geoms: List[Polygon] = []
+    if ring_style == "accent_bars":
+        # Curved accent bars inlaid centered INSIDE each rim_b contrast block
+        r_mid_band = r_inner_rim + rim_width * 0.46
+        bar_hw = max(0.55, min(0.85, rim_width * 0.135))
+        b_in = max(r_inner_rim + 0.65, r_mid_band - bar_hw)
+        b_out = min(r_inner_rim + rim_width - 0.65, r_mid_band + bar_hw)
+        if b_out > b_in + 0.25 and rim_b is not None:
+            for pb in _iter_polys(rim_b):
+                if pb.area < 4.0:
+                    continue
+                # Extract angular bounds of this rim_b block
+                angs = []
+                for px, py in list(pb.exterior.coords)[:-1]:
+                    rr = math.hypot(px, py)
+                    if rr >= r_inner_rim + 0.2:
+                        angs.append(math.degrees(math.atan2(py, px)))
+                if len(angs) < 2:
+                    continue
+                vecs = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in angs]
+                mid_a = math.degrees(math.atan2(sum(v[1] for v in vecs), sum(v[0] for v in vecs)))
+                diffs = [((a - mid_a + 180.0) % 360.0) - 180.0 for a in angs]
+                span = max(min(diffs) * -1.0, max(diffs)) * 2.0
+                bar_half = max(3.5, min(9.5, span * 0.22))
+                sec = _sector_polygon(b_in, b_out, mid_a - bar_half, mid_a + bar_half, steps=10)
+                if hole_poly is not None and sec.intersects(hole_poly.buffer(2.4)):
+                    continue
+                # Keep inside rim_b with clean margin
+                clipped = _safe_poly(_safe_inter(sec, pb.buffer(-0.45)))
+                if clipped is not None:
+                    geoms.extend(_iter_polys(clipped))
+        else:
+            # Graceful fallback when rim_b is empty (e.g. smooth rim)
+            n_bars = 5
+            step = 360.0 / n_bars
+            for i in range(n_bars):
+                a_center = 90.0 + i * step + step * 0.5
+                sec = _sector_polygon(b_in, max(b_in + 0.8, b_out), a_center - 7.5, a_center + 7.5, steps=10)
+                if hole_poly is not None and sec.intersects(hole_poly.buffer(2.4)):
+                    continue
+                geoms.append(sec)
+        ring_geom = _safe_poly(unary_union(geoms)) if geoms else None
+        return ring_geom, safe_r
+
     if ring_style == "dashes":
         # Pairs of crisp short dashes sitting cleanly on the dark rim segments (JupiterSR signature)
         n_groups = 12
@@ -651,7 +704,14 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
     coin_d = max(18.0, min(diameter - 8.0, float(cfg.get("coin_diameter_mm", 25.4))))
     coin_h = snap_to_layer(max(1.2, min(z_top - z_bot - 0.2, float(cfg.get("coin_height_mm", 1.9)))), lh)
     back_plate_type = str(cfg.get("back_plate_type", "textured_pei"))
-    chamfer_mm = max(0.0, min(0.8, float(cfg.get("chamfer_mm", 0.4))))
+    edge_profile = str(cfg.get("edge_profile", "chamfer")).lower()
+    if edge_profile not in ("chamfer", "round"):
+        edge_profile = "chamfer"
+    raw_chamfer = float(cfg.get("chamfer_mm", 0.6 if edge_profile == "round" else 0.4))
+    chamfer_mm = max(0.0, min(0.85, raw_chamfer))
+    raw_groove = float(cfg.get("inner_groove_mm", 0.0))
+    groove_d = max(0.0, min(0.65, raw_groove, inlay_d * 0.58))
+    groove_hw = groove_d  # strict 45-degree self-supporting V-groove
     plate_count = max(1, min(16, int(cfg.get("plate_count", 1))))
     printer_profile = str(cfg.get("printer_profile", "elegoo_cc"))
 
@@ -696,6 +756,11 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
         # Solid single-color eyelet boss around inner_hole (prevents 2-color seams & white slivers inside hole!)
         if hole_style == "inner_hole":
             collar = Point(hole_center[0], hole_center[1]).buffer(hole_d * 0.5 + 1.8, resolution=32)
+            # When V-groove is active and rim is wide enough, keep the collar strictly inside the rim band
+            # so the 360-degree inner V-groove remains completely unbroken and factory-clean!
+            if groove_d >= 0.05 and (hole_center[1] - hole_d * 0.5) >= r_inner_rim + 0.15:
+                rim_keep = Point(0.0, 0.0).buffer(r_inner_rim + groove_hw, resolution=64)
+                collar = _safe_poly(_safe_diff(collar, rim_keep)) or collar
             hole_boss = _safe_poly(collar.intersection(outer_poly).difference(hole_poly))
             if rim_b is not None:
                 recovered = _safe_poly(rim_b.intersection(collar))
@@ -714,8 +779,15 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
         rim_b=rim_b,
         rim_width=rim_width,
     )
-    # Cut inner decorative dashes cleanly out of rim_a so zero volume overlaps
-    rim_a_face = _safe_poly(rim_a.difference(inner_ring)) if (rim_a is not None and inner_ring is not None) else rim_a
+    # Cut inner decorative dashes cleanly out of BOTH rim_a and rim_b so zero volume overlaps
+    # (supports both classic dashes in rim_a AND accent_bars inlaid inside rim_b!)
+    if inner_ring is not None:
+        ring_cut = _safe_poly(inner_ring.buffer(0.015))
+        rim_a_face = _safe_poly(_safe_diff(rim_a, ring_cut)) if rim_a is not None else None
+        rim_b_face = _safe_poly(_safe_diff(rim_b, ring_cut)) if rim_b is not None else None
+    else:
+        rim_a_face = rim_a
+        rim_b_face = rim_b
     center_domain = _safe_poly(Point(0.0, 0.0).buffer(r_inner_rim, resolution=48))
     if hole_boss is not None:
         # Carve hole boss out of center_domain so the entire keyring eyelet wall is 100% solid rim_a!
@@ -786,7 +858,17 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
 
         outer_boundary = outer_poly.boundary
         c_h = min(chamfer_mm, h_seg * 0.48)
-        if edge_side == "bottom":
+        if edge_profile == "round":
+            # True quarter-circle rounded fillet (5 smooth steps, e.g. R=0.60mm like reference chip)
+            r_fillet = min(chamfer_mm, h_seg * 0.48)
+            thetas = [math.pi * 0.5 * (k / 5.0) for k in range(6)]
+            if edge_side == "bottom":
+                z_levels = [z_start + r_fillet * (1.0 - math.cos(th)) for th in thetas] + [z_end]
+                insets = [r_fillet * (1.0 - math.sin(th)) for th in thetas] + [0.0]
+            else:
+                z_levels = [z_start] + [z_end - r_fillet * (1.0 - math.cos(th)) for th in reversed(thetas)]
+                insets = [0.0] + [r_fillet * (1.0 - math.sin(th)) for th in reversed(thetas)]
+        elif edge_side == "bottom":
             z_levels = [z_start, z_start + c_h * 0.28, z_start + c_h * 0.64, z_start + c_h, z_end]
             insets = [chamfer_mm * 0.92, chamfer_mm * 0.56, chamfer_mm * 0.22, 0.0, 0.0]
         else:
@@ -919,12 +1001,72 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
         if len(t) > 0:
             slot_meshes[slot_idx].append((v, t))
 
+    # --- Optional 45-deg self-supporting V-groove ring along inner disc / rim seam ---
+    def _build_vgroove_strip(geom, z0: float, z1: float, side: str, r_mid: float, hw: float, depth: float, is_inner_side: bool):
+        """Extrude a thin annular strip [r_mid - hw, r_mid] or [r_mid, r_mid + hw] with exact V-slope on the exposed face."""
+        if geom is None or hw < 0.05 or depth < 0.05:
+            return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+        v, t = extrude_geom(geom, z0, z1)
+        if len(t) == 0:
+            return v, t
+        rr = np.hypot(v[:, 0], v[:, 1])
+        # Normalized slope weight: 1.0 right at seam r_mid -> 0.0 at r_mid ± hw
+        w = np.clip(1.0 - np.abs(rr - r_mid) / max(1e-6, hw), 0.0, 1.0)
+        if side == "top":
+            face_mask = v[:, 2] >= (z1 - 1e-4)
+            v[face_mask, 2] = z1 - depth * w[face_mask]
+        else:
+            face_mask = v[:, 2] <= (z0 + 1e-4)
+            v[face_mask, 2] = z0 + depth * w[face_mask]
+        return v, t
+
+    def _add_rim_with_optional_groove(slot_idx: int, geom, z_start: float, z_end: float, side: str):
+        if geom is None or z_end <= z_start + 1e-6:
+            return
+        if groove_d < 0.05:
+            _add_beveled(slot_idx, geom, z_start, z_end, side)
+            return
+        r_g_out = r_inner_rim + groove_hw
+        disc_g_out = Point(0.0, 0.0).buffer(r_g_out, resolution=64)
+        strip_g = _safe_poly(_safe_inter(geom, disc_g_out))
+        outer_part = _safe_poly(_safe_diff(geom, disc_g_out))
+        # Preserve flat solid eyelet collar wall only if hole actually cuts into the groove ring
+        if hole_poly is not None and strip_g is not None and hole_poly.distance(Point(0.0, 0.0)) < r_g_out + 0.05:
+            hk = hole_poly.buffer(0.45)
+            collar_keep = _safe_poly(_safe_inter(strip_g, hk))
+            if collar_keep is not None:
+                strip_g = _safe_poly(_safe_diff(strip_g, hk))
+                _add(slot_idx, collar_keep, z_start, z_end)
+        if outer_part is not None:
+            _add_beveled(slot_idx, outer_part, z_start, z_end, side)
+        if strip_g is not None:
+            v, t = _build_vgroove_strip(strip_g, z_start, z_end, side, r_inner_rim, groove_hw, groove_d, is_inner_side=False)
+            if len(t) > 0:
+                slot_meshes[slot_idx].append((v, t))
+
+    def _add_bg_with_optional_groove(slot_idx: int, bg_geom, z_start: float, z_end: float, side: str):
+        if bg_geom is None or z_end <= z_start + 1e-6:
+            return
+        if groove_d < 0.05:
+            _add(slot_idx, bg_geom, z_start, z_end)
+            return
+        r_g_in = max(4.0, r_inner_rim - groove_hw)
+        disc_g_in = Point(0.0, 0.0).buffer(r_g_in, resolution=64)
+        inner_flat = _safe_poly(_safe_inter(bg_geom, disc_g_in))
+        strip_g = _safe_poly(_safe_diff(bg_geom, disc_g_in))
+        if inner_flat is not None:
+            _add(slot_idx, inner_flat, z_start, z_end)
+        if strip_g is not None:
+            v, t = _build_vgroove_strip(strip_g, z_start, z_end, side, r_inner_rim, groove_hw, groove_d, is_inner_side=True)
+            if len(t) > 0:
+                slot_meshes[slot_idx].append((v, t))
+
     # --- P0-1 True Monolithic Interlocked Structural Core + Eco / Full Rim Mode ---
-    # Top & Bottom inlay rim bands (always show 2-tone chamfered stripes on top & bottom bevels)
-    _add_beveled(s_rim_b, rim_b, 0.0, z_bot, "bottom")
-    _add_beveled(s_rim_b, rim_b, z_top, total_t, "top")
-    _add_beveled(s_rim_a, rim_a_face, 0.0, z_bot, "bottom")
-    _add_beveled(s_rim_a, rim_a_face, z_top, total_t, "top")
+    # Top & Bottom inlay rim bands (always show 2-tone chamfered/rounded stripes on top & bottom bevels)
+    _add_rim_with_optional_groove(s_rim_b, rim_b_face, 0.0, z_bot, "bottom")
+    _add_rim_with_optional_groove(s_rim_b, rim_b_face, z_top, total_t, "top")
+    _add_rim_with_optional_groove(s_rim_a, rim_a_face, 0.0, z_bot, "bottom")
+    _add_rim_with_optional_groove(s_rim_a, rim_a_face, z_top, total_t, "top")
     _add(s_ring, inner_ring, 0.0, z_bot)
     _add(s_ring, inner_ring, z_top, total_t)
 
@@ -1024,30 +1166,30 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
     # --- Top (front) face center + graphics according to craft_mode ---
     if craft_mode == "emboss":
         # Flush inlay base + raised embossed top for tactile / filament-swap appeal
-        _add(s_base, front_bg, z_top, total_t)
+        _add_bg_with_optional_groove(s_base, front_bg, z_top, total_t, "top")
         for si, g in front_graphics.items():
             _add(si, g, z_top, total_t + relief_h)
         # Keep bottom face strictly flush on the print bed for perfect first-layer adhesion
-        _add(s_base, back_bg, 0.0, z_bot)
+        _add_bg_with_optional_groove(s_base, back_bg, 0.0, z_bot, "bottom")
         for si, g in back_graphics.items():
             _add(si, g, 0.0, z_bot)
     elif craft_mode == "deboss":
         # Carved recess on top (and optionally bottom shallow recess)
         deb_z_top = max(z_top + lh, total_t - relief_h)
-        _add(s_base, front_bg, z_top, total_t)
+        _add_bg_with_optional_groove(s_base, front_bg, z_top, total_t, "top")
         for si, g in front_graphics.items():
             _add(si, g, z_top, deb_z_top)
         deb_z_bot = min(z_bot - lh, relief_h)
-        _add(s_base, back_bg, 0.0, z_bot)
+        _add_bg_with_optional_groove(s_base, back_bg, 0.0, z_bot, "bottom")
         if deb_z_bot > 0.05:
             for si, g in back_graphics.items():
                 _add(si, g, deb_z_bot, z_bot)
     else:
         # Flush inlay (default recommended — flat both sides, classic casino chip feel)
-        _add(s_base, front_bg, z_top, total_t)
+        _add_bg_with_optional_groove(s_base, front_bg, z_top, total_t, "top")
         for si, g in front_graphics.items():
             _add(si, g, z_top, total_t)
-        _add(s_base, back_bg, 0.0, z_bot)
+        _add_bg_with_optional_groove(s_base, back_bg, 0.0, z_bot, "bottom")
         for si, g in back_graphics.items():
             _add(si, g, 0.0, z_bot)
 
@@ -1227,6 +1369,9 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
             "ironing_enabled": ironing_enabled,
             "back_plate_type": back_plate_type,
             "chamfer_mm": round(chamfer_mm, 2),
+            "edge_profile": edge_profile,
+            "inner_groove_mm": round(groove_d, 2),
+            "inlay_depth_mm": round(inlay_d, 2),
             "color_count": len(used_slots),
             "n_bot_colors": n_bot_colors,
             "n_top_colors": n_top_colors,

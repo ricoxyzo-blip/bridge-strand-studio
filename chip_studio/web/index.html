@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>筹码工坊 · 多色桌游筹码与纪念币生成器</title>
   <link rel="icon" type="image/png" href="./logos/favicon.png?v=1" />
-  <link rel="stylesheet" href="./styles.css?v=20" />
+  <link rel="stylesheet" href="./styles.css?v=24" />
 </head>
 <body>
   <!-- Full-page drag & drop hint overlay -->
@@ -43,6 +43,10 @@
       <button class="icon-only-btn" id="btnRedo" type="button" title="重做 (Ctrl+Y)" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
       </button>
+      <button class="topbar-text-btn" id="btnResetAll" type="button" title="重置为默认设计（可按 Ctrl+Z 撤销）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        <span>重置</span>
+      </button>
       <button class="icon-only-btn" id="btnHelp" type="button" title="使用说明">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2.1-2.4 3.5"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>
       </button>
@@ -73,6 +77,11 @@
 
       <!-- Floating inline toolbar beside selected element -->
       <div class="inline-elem-bar hidden" id="inlineElemBar">
+        <button class="mini-bar-pill" id="ibWarp" type="button" title="切换环绕排布：横排 / 上弧 / 下弧 / 一圈">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 11.5a6.5 6.5 0 0 1 11 0"/></svg>
+          <span id="ibWarpLabel">横排</span>
+        </button>
+        <span class="mini-bar-sep" id="ibWarpSep"></span>
         <button class="mini-bar-btn" id="ibUp" type="button" title="上移一层">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10l4-4 4 4"/></svg>
         </button>
@@ -162,6 +171,23 @@
           </div>
         </div>
 
+        <div class="field-pair-row">
+          <div class="field-block">
+            <div class="field-label">边沿工艺</div>
+            <div class="seg-2-sm" id="edgeProfileGrid">
+              <button class="pill-btn active" data-ep="chamfer" type="button">平倒角</button>
+              <button class="pill-btn" data-ep="round" type="button">圆角V槽</button>
+            </div>
+          </div>
+          <div class="field-block">
+            <div class="field-label">面层厚度</div>
+            <div class="seg-2-sm" id="inlayDepthGrid">
+              <button class="pill-btn active" data-id="0.8" type="button">均衡 0.8</button>
+              <button class="pill-btn" data-id="1.2" type="button">厚面 1.2</button>
+            </div>
+          </div>
+        </div>
+
         <div class="pane-foot">
           <button class="btn-primary full" data-goto="2" type="button">下一步：放图案</button>
         </div>
@@ -195,6 +221,16 @@
               <button class="tiny-toggle-btn" id="btnToggleIconStack" type="button">+ 叠放</button>
             </div>
             <div class="icon-lib-grid" id="iconLibGrid"></div>
+            <div class="src-row-top logo-row-head">
+              <span>ELEGOO 官方标志 · 点即印制</span>
+            </div>
+            <div class="brand-logo-strip" aria-label="官方 Logo 一键印制">
+              <button class="logo-pick-btn wide" data-brand-logo="elegoo_cn_h.png" data-logo-label="ELEGOO爱乐酷" type="button" title="ELEGOO 爱乐酷（横版）"><img src="./logos/elegoo_cn_h.png?v=1" alt="ELEGOO 爱乐酷" /></button>
+              <button class="logo-pick-btn wide" data-brand-logo="elegoo_en.png" data-logo-label="ELEGOO" type="button" title="ELEGOO 英文"><img src="./logos/elegoo_en.png?v=1" alt="ELEGOO" /></button>
+              <button class="logo-pick-btn" data-brand-logo="elegoo_cn_v.png" data-logo-label="ELEGOO竖版" type="button" title="ELEGOO 爱乐酷（竖版）"><img src="./logos/elegoo_cn_v.png?v=1" alt="ELEGOO 竖版" /></button>
+              <button class="logo-pick-btn" data-brand-logo="elegoo_cn.png" data-logo-label="爱乐酷" type="button" title="爱乐酷中文"><img src="./logos/elegoo_cn.png?v=1" alt="爱乐酷" /></button>
+              <button class="logo-pick-btn" data-brand-logo="elegoo_icon.png" data-logo-label="无限标" type="button" title="ELEGOO 符号"><img src="./logos/elegoo_icon.png?v=1" alt="ELEGOO 符号" /></button>
+            </div>
           </div>
 
           <!-- Upload Image -->
@@ -207,13 +243,6 @@
             <div class="good-bad-row">
               <span class="gb-tag ok">✓ 扁平 Logo · 粗描边插画</span>
               <span class="gb-tag bad">✗ 复杂照片 · 大面积渐变</span>
-            </div>
-            <div class="brand-logo-strip" aria-label="官方 Logo 一键印制">
-              <button class="logo-pick-btn" data-brand-logo="elegoo_cn_h.png" data-logo-label="ELEGOO爱乐酷" type="button" title="ELEGOO 爱乐酷（横版）"><img src="./logos/elegoo_cn_h.png?v=1" alt="ELEGOO 爱乐酷" /></button>
-              <button class="logo-pick-btn" data-brand-logo="elegoo_en.png" data-logo-label="ELEGOO" type="button" title="ELEGOO 英文"><img src="./logos/elegoo_en.png?v=1" alt="ELEGOO" /></button>
-              <button class="logo-pick-btn" data-brand-logo="elegoo_cn_v.png" data-logo-label="ELEGOO竖版" type="button" title="ELEGOO 爱乐酷（竖版）"><img src="./logos/elegoo_cn_v.png?v=1" alt="ELEGOO 竖版" /></button>
-              <button class="logo-pick-btn" data-brand-logo="elegoo_cn.png" data-logo-label="爱乐酷" type="button" title="爱乐酷中文"><img src="./logos/elegoo_cn.png?v=1" alt="爱乐酷" /></button>
-              <button class="logo-pick-btn" data-brand-logo="elegoo_icon.png" data-logo-label="无限标" type="button" title="ELEGOO 符号"><img src="./logos/elegoo_icon.png?v=1" alt="ELEGOO 符号" /></button>
             </div>
             <div class="src-row-top sample-row-head">
               <span>12 款精选样图 · 点即印制</span>
@@ -324,7 +353,7 @@
 
         <div class="field-block">
           <div class="field-label">内圈装饰与质感</div>
-          <div class="seg-5" id="innerRingGrid"></div>
+          <div class="seg-3-compact" id="innerRingGrid"></div>
           <div class="seg-2" style="margin-top:8px;" id="finishModeGrid">
             <button class="pill-btn active" data-finish="matte" type="button">哑光 PLA</button>
             <button class="pill-btn" data-finish="silk" type="button">丝绸光泽</button>
@@ -500,7 +529,6 @@
         <p class="help-hint">快捷键：<code>Ctrl+Z</code> 撤销 · <code>Ctrl+Y</code> 重做 · <code>方向键</code> 微调 · <code>Delete</code> 删除。把导出的 .3MF 拖回页面即可继续改。</p>
       </div>
       <div class="modal-foot">
-        <button class="btn-secondary" id="btnResetAll" type="button">重置设计</button>
         <button class="btn-primary" id="btnHelpOk" type="button">知道了</button>
       </div>
     </div>
@@ -508,6 +536,6 @@
 
   <div class="toast hidden" id="toastBox"></div>
 
-  <script type="module" src="./app.js?v=31"></script>
+  <script type="module" src="./app.js?v=35"></script>
 </body>
 </html>

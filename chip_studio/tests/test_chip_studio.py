@@ -90,6 +90,38 @@ def main():
     assert len(p_ring) >= 8, f"Expected ring text polygons, got {len(p_ring)}"
     print(f"   PASS: all {len(FONT_PRESETS)} bundled free fonts & ring mode render cleanly")
 
+    print("1d) Testing round fillet + V-groove + five_band + accent_bars + 1.2/0.6/1.2 preset...")
+    sp_ref = default_chip_spec()
+    sp_ref.update({
+        "diameter_mm": 40.0,
+        "thickness_mm": 3.0,
+        "inlay_depth_mm": 1.2,
+        "rim_width_mm": 5.5,
+        "rim_style": "five_band",
+        "rim_count": 5,
+        "rim_mode": "eco",
+        "inner_ring_style": "accent_bars",
+        "hole_style": "inner_hole",
+        "hole_diameter_mm": 3.2,
+        "edge_profile": "round",
+        "chamfer_mm": 0.6,
+        "inner_groove_mm": 0.5,
+        "palette": ["#1F2227", "#E06A26", "#F4F2EC"],
+        "slot_map": {"base": 0, "core": 2, "rim_a": 2, "rim_b": 0, "inner_ring": 1},
+        "front_layers": [rect_layer(1, -6, -6, 6, 6)],
+        "back_layers": [rect_layer(2, -7, -3, 7, 3)],
+    })
+    r_ref = generate_chip_model(sp_ref)
+    assert r_ref["stats"]["core_z_mm"] == [1.2, 1.8], r_ref["stats"]["core_z_mm"]
+    assert r_ref["stats"]["edge_profile"] == "round"
+    assert abs(r_ref["stats"]["inner_groove_mm"] - 0.5) < 1e-4
+    assert r_ref["stats"]["hole_reinforced"]
+    for pn, (pv, pt) in r_ref["parts"].items():
+        v0, v1, v2 = pv[pt[:, 0]], pv[pt[:, 1]], pv[pt[:, 2]]
+        vol = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))) / 6.0)
+        assert vol > 0.0, f"five_band round+groove part {pn} has non-positive volume {vol}"
+    print(f"   PASS: five_band round+groove (core={r_ref['stats']['core_z_mm']}, parts={len(r_ref['parts'])}, positive volume)")
+
     print("2) Testing NFC internal cavity & batch tiling (1/4/8/12)...")
     spec_nfc = default_chip_spec()
     spec_nfc["nfc_slot"] = True

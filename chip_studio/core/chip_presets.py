@@ -132,6 +132,7 @@ SIZE_PRESETS: List[Dict[str, Any]] = [
 
 RIM_STYLES: List[Dict[str, str]] = [
     {"id": "segments", "name": "经典 6 段", "desc": "交替边块"},
+    {"id": "five_band", "name": "5 段宽块", "desc": "10 等分宽边"},
     {"id": "semicircle", "name": "波点", "desc": "圆润半圆"},
     {"id": "gear", "name": "细齿", "desc": "齿轮锯齿"},
     {"id": "double_ring", "name": "双条", "desc": "经典双杠"},
@@ -142,6 +143,7 @@ RIM_STYLES: List[Dict[str, str]] = [
 
 INNER_RING_STYLES: List[Dict[str, str]] = [
     {"id": "dashes", "name": "短刻线", "desc": "经典短条"},
+    {"id": "accent_bars", "name": "块中短条", "desc": "嵌在边块中央"},
     {"id": "dots", "name": "圆点环", "desc": "均分小点"},
     {"id": "dashed", "name": "虚线环", "desc": "均匀虚线"},
     {"id": "solid", "name": "细实线", "desc": "利落单圈"},
@@ -193,6 +195,8 @@ def default_chip_spec() -> Dict[str, Any]:
         "coin_diameter_mm": 25.4,
         "coin_height_mm": 1.9,
         "chamfer_mm": 0.4,
+        "edge_profile": "chamfer",  # "chamfer" (平倒角) | "round" (R0.6 真圆角边)
+        "inner_groove_mm": 0.0,     # 0.0 (无槽) | 0.50 (正反面 45° 自支撑 V 型内环凹槽)
         "back_plate_type": "textured_pei",  # "textured_pei" | "smooth_plate"
         "finish_style": "matte",  # "matte" | "silk"
         "nozzle_mm": 0.4,

@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>齿轮飞马工坊 · 可打印机械独角兽</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header: Clean 3-stage workflow matching Editor | Try it | Build it -->
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="14" cy="14" r="5.2" />
+          <path d="M14 4.2v2.4M14 21.4v2.4M4.2 14h2.4M21.4 14h2.4M7.1 7.1l1.7 1.7M19.2 19.2l1.7 1.7M20.9 7.1l-1.7 1.7M8.8 19.2l-1.7 1.7" />
+        </svg>
+        <div class="brand-text">
+          <span class="brand-title">齿轮飞马工坊</span>
+          <span class="brand-sub">免胶卡扣 · 联动扑翼 · 零支撑打印</span>
+        </div>
+      </div>
+
+      <nav class="stage-tabs" role="tablist" aria-label="工作阶段">
+        <button class="stage-tab active" data-mode="editor" role="tab" aria-selected="true">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z"/></svg>
+          <span>设计编辑</span>
+        </button>
+        <button class="stage-tab" data-mode="try" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="6,4 16,10 6,16"/></svg>
+          <span>试玩仿真</span>
+        </button>
+        <button class="stage-tab" data-mode="build" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5L17 6.5v7L10 17.5 3 13.5v-7L10 2.5z"/><path d="M3 6.5l7 4 7-4M10 10.5v7"/></svg>
+          <span>打印拼装</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="btn-undo" class="icon-btn" title="撤销 (Ctrl+Z)" disabled>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h9a4 4 0 0 1 0 8h-3"/><path d="M7 6L4 9l3 3"/></svg>
+        </button>
+        <button id="btn-redo" class="icon-btn" title="重做 (Ctrl+Y)" disabled>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 9H7a4 4 0 0 0 0 8h3"/><path d="M13 6l3 3-3 3"/></svg>
+        </button>
+        <div class="stats-pill" id="stats-pill">
+          <span id="stat-size">--×--×-- mm</span>
+          <span class="dot">·</span>
+          <span id="stat-grams">-- g</span>
+          <span class="dot">·</span>
+          <span id="stat-plates">-- 盘</span>
+        </div>
+        <button id="btn-export-open" class="primary-cta">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9M6.5 8.5L10 12l3.5-3.5M4 15.5h12"/></svg>
+          <span>导出 3MF</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left Sidebar (switches content by stage tab; zero scroll at 1280x860) -->
+      <aside class="sidebar" id="sidebar">
+        <!-- EDITOR PANEL -->
+        <section class="panel active" data-panel="editor">
+          <div class="panel-group">
+            <h3 class="group-title">造型比例</h3>
+            <div class="field-row">
+              <div class="field-head"><label for="inp-scale">整体大小</label><span class="field-val" id="val-scale">1.00×</span></div>
+              <input id="inp-scale" type="range" min="0.80" max="1.20" step="0.05" value="1.00" />
+            </div>
+            <div class="field-row">
+              <div class="field-head"><label for="inp-wing-span">飞翼展幅</label><span class="field-val" id="val-wing-span">1.00×</span></div>
+              <input id="inp-wing-span" type="range" min="0.80" max="1.25" step="0.05" value="1.00" />
+            </div>
+            <div class="field-row">
+              <div class="field-head"><label for="inp-crank">扑翼幅度</label><span class="field-val" id="val-crank">5.5 mm</span></div>
+              <input id="inp-crank" type="range" min="4.0" max="6.8" step="0.2" value="5.5" />
+            </div>
+          </div>
+
+          <div class="panel-group">
+            <h3 class="group-title">配合与强度</h3>
+            <div class="field-row">
+              <div class="field-head"><label for="inp-clearance">配合松紧</label><span class="field-val" id="val-clearance">0.28 mm</span></div>
+              <input id="inp-clearance" type="range" min="0.15" max="0.45" step="0.02" value="0.28" />
+            </div>
+            <div class="field-row">
+              <div class="field-head"><label for="inp-backlash">齿轮齿隙</label><span class="field-val" id="val-backlash">0.28 mm</span></div>
+              <input id="inp-backlash" type="range" min="0.15" max="0.45" step="0.02" value="0.28" />
+            </div>
+            <div class="field-row">
+              <div class="field-head"><label for="inp-plate-t">白板厚度</label><span class="field-val" id="val-plate-t">3.6 mm</span></div>
+              <input id="inp-plate-t" type="range" min="3.0" max="4.4" step="0.2" value="3.6" />
+            </div>
+          </div>
+
+          <div class="panel-group">
+            <h3 class="group-title">ELEGOO 哑光 PLA 配色</h3>
+            <div class="theme-grid" id="theme-grid">
+              <button class="theme-btn active" data-theme="classic">
+                <span class="swatches"><i style="background:#F4F2EC"></i><i style="background:#1F7F75"></i><i style="background:#BC3535"></i></span>
+                <span>经典复古</span>
+              </button>
+              <button class="theme-btn" data-theme="sakura">
+                <span class="swatches"><i style="background:#F4F2EC"></i><i style="background:#E394A6"></i><i style="background:#BC3535"></i></span>
+                <span>樱花甜粉</span>
+              </button>
+              <button class="theme-btn" data-theme="mint">
+                <span class="swatches"><i style="background:#F4F2EC"></i><i style="background:#5EB39A"></i><i style="background:#E06E30"></i></span>
+                <span>薄荷海盐</span>
+              </button>
+              <button class="theme-btn" data-theme="retro">
+                <span class="swatches"><i style="background:#E7D6B5"></i><i style="background:#78A7C7"></i><i style="background:#E06E30"></i></span>
+                <span>岩石灰调</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="panel-group">
+            <h3 class="group-title">打印机型</h3>
+            <div class="seg-row" id="printer-seg">
+              <button class="seg-btn active" data-printer="elegoo_cc">Elegoo CC2 (256)</button>
+              <button class="seg-btn" data-printer="a1_mini">A1 mini (180)</button>
+            </div>
+          </div>
+
+          <div class="panel-group">
+            <h3 class="group-title">内部检查</h3>
+            <div class="field-row">
+              <div class="field-head"><label for="inp-clip">侧向剖切</label><span class="field-val" id="val-clip">关闭</span></div>
+              <input id="inp-clip" type="range" min="-24" max="24" step="1" value="24" />
+            </div>
+            <div class="field-row">
+              <div class="field-head"><label for="inp-explode">拆解爆炸</label><span class="field-val" id="val-explode">0%</span></div>
+              <input id="inp-explode" type="range" min="0" max="100" step="2" value="0" />
+            </div>
+          </div>
+
+          <p class="side-hint">支持将导出的 3MF 或配方 JSON 直接拖入窗口恢复参数。</p>
+        </section>
+
+        <!-- TRY-IT PANEL -->
+        <section class="panel" data-panel="try">
+          <div class="panel-group">
+            <h3 class="group-title">联动试玩说明</h3>
+            <p class="try-desc">桌面滚动由与导出模型完全一致的 15 / 18 / 15 齿齿轮比、偏心轮和四杆机构实时驱动。推一下即可看到四轮滚动 → 齿轮咬合 → 翅膀扇动 → 四腿交替小跑。</p>
+          </div>
+
+          <div class="panel-group">
+            <h3 class="group-title">实时运行状态</h3>
+            <div class="metric-grid">
+              <div class="metric-card"><span class="m-label">行进距离</span><span class="m-val" id="m-travel">0.0 mm</span></div>
+              <div class="metric-card"><span class="m-label">飞翼摆角</span><span class="m-val" id="m-wing">0.0°</span></div>
+              <div class="metric-card"><span class="m-label">滚轮转角</span><span class="m-val" id="m-wheel">0°</span></div>
+              <div class="metric-card"><span class="m-label">齿牙干涉</span><span class="m-val ok" id="m-clash">0.00 mm²</span></div>
+            </div>
+          </div>
+
+          <div class="panel-group">
+            <h3 class="group-title">观察方式</h3>
+            <label class="toggle-row">
+              <span>透视机身看内部齿轮</span>
+              <input type="checkbox" id="chk-xray" />
+              <span class="toggle-track"></span>
+            </label>
+            <label class="toggle-row">
+              <span>镜头跟随飞马移动</span>
+              <input type="checkbox" id="chk-follow" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="panel-group">
+            <h3 class="group-title">慢动作速度</h3>
+            <div class="seg-row speed-seg" id="speed-seg">
+              <button class="seg-btn" data-speed="0.25">0.25×</button>
+              <button class="seg-btn" data-speed="0.5">0.5×</button>
+              <button class="seg-btn active" data-speed="1">1×</button>
+              <button class="seg-btn" data-speed="2">2×</button>
+            </div>
+          </div>
+
+          <p class="side-hint">提示：点击下方「轻推一下」可模拟真实推车滑行并随摩擦力减速停下。</p>
+        </section>
+
+        <!-- BUILD-IT PANEL -->
+        <section class="panel" data-panel="build">
+          <div class="subtab-row" role="tablist">
+            <button class="subtab-btn active" data-build-tab="plates">分色排盘</button>
+            <button class="subtab-btn" data-build-tab="steps">分步拼装</button>
+            <button class="subtab-btn" data-build-tab="bom">材料清单</button>
+          </div>
+
+          <!-- Sub-tab: Plates -->
+          <div class="build-pane active" data-build-pane="plates">
+            <div class="plate-list" id="plate-list"></div>
+          </div>
+
+          <!-- Sub-tab: 12-Step Assembly -->
+          <div class="build-pane" data-build-pane="steps">
+            <div class="step-card">
+              <div class="step-meta">
+                <span class="step-badge" id="step-badge">第 1 / 12 步</span>
+                <div class="step-nav">
+                  <button class="mini-btn" id="btn-step-prev" title="上一步">上一步</button>
+                  <button class="mini-btn accent" id="btn-step-play">自动演示</button>
+                  <button class="mini-btn" id="btn-step-next" title="下一步">下一步</button>
+                </div>
+              </div>
+              <h4 class="step-title" id="step-title">--</h4>
+              <p class="step-desc" id="step-desc">--</p>
+              <div class="step-tip" id="step-tip">--</div>
+            </div>
+            <div class="step-dots" id="step-dots"></div>
+          </div>
+
+          <!-- Sub-tab: BOM -->
+          <div class="build-pane" data-build-pane="bom">
+            <div class="bom-list" id="bom-list"></div>
+            <div class="bom-note">全部 65 件均平躺免支撑打印（含 2 个备用红色防脱帽），建议层高 0.20 mm、齿轮 4 圈壁厚、机身 3 圈壁厚。</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- 3D Viewport -->
+      <section class="viewport-wrap">
+        <canvas id="gl-canvas"></canvas>
+
+        <!-- Loading overlay -->
+        <div class="loading-toast" id="loading-toast">正在生成参数化零件…</div>
+
+        <!-- Try-it Floating Control Dock -->
+        <div class="try-dock" id="try-dock" hidden>
+          <button class="dock-btn push" id="btn-push">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h11M10 5l5 5-5 5"/></svg>
+            <span>轻推一下</span>
+          </button>
+          <button class="dock-btn" id="btn-auto">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6,4 16,10 6,16"/></svg>
+            <span id="auto-label">自动巡游</span>
+          </button>
+          <div class="dock-scrub">
+            <label for="inp-scrub">拖动进度</label>
+            <input id="inp-scrub" type="range" min="-200" max="200" step="1" value="0" />
+          </div>
+          <button class="dock-btn" id="btn-reset-pos" title="回到原点">归位</button>
+        </div>
+
+        <!-- Bottom-right Camera View Pills -->
+        <div class="view-pills">
+          <button class="view-pill" data-view="side">正侧</button>
+          <button class="view-pill" data-view="hero">前斜</button>
+          <button class="view-pill" data-view="top">俯视</button>
+          <button class="view-pill" data-view="rear">后侧</button>
+        </div>
+
+        <!-- Drop overlay for .3MF / .json reload -->
+        <div class="drop-overlay" id="drop-overlay" hidden>
+          <div class="drop-box">松开以导入 3MF 或配方 JSON</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Export Modal (Single entry point!) -->
+    <div class="modal-backdrop" id="export-modal" hidden>
+      <div class="modal-card" role="dialog" aria-labelledby="exp-title">
+        <div class="modal-head">
+          <h3 id="exp-title">导出可打印文件</h3>
+          <button class="icon-btn" id="btn-export-close" aria-label="关闭">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15"/></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <button class="export-hero" id="btn-export-all">
+            <div>
+              <strong>一键导出多盘 .3MF 工程（推荐）</strong>
+              <span>包含全部 <em id="exp-plate-count">5</em> 个颜色分盘、浅底缩略图与参数配方，拖入 ElegooSlicer / OrcaSlicer / Bambu Studio 直接切片</span>
+            </div>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9M6.5 8.5L10 12l3.5-3.5M4 15.5h12"/></svg>
+          </button>
+          <div class="exp-divider">或单独导出指定颜色盘</div>
+          <div class="exp-plate-grid" id="exp-plate-grid"></div>
+          <div class="exp-foot-row">
+            <button class="mini-btn" id="btn-export-recipe">导出参数配方 (.json)</button>
+            <span class="exp-note">全部零件平躺 Z=0 免支撑 · 齿轮已预设 4 墙加固</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./webgl_viewer_core.js"></script>
+  <script src="./backend_client.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>筹码工坊 · 多色桌游筹码与纪念币生成器</title>
+  <link rel="icon" type="image/png" href="./logos/favicon.png?v=1" />
+  <link rel="stylesheet" href="./styles.css?v=17" />
+</head>
+<body>
+  <!-- Full-page drag & drop hint overlay -->
+  <div class="drop-overlay hidden" id="globalDropOverlay">
+    <div class="drop-overlay-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <strong>松开即可导入</strong>
+      <span>支持 PNG / JPG / SVG 图片，或拖入本工具导出的 .3MF 继续编辑</span>
+    </div>
+  </div>
+
+  <!-- Top Bar (54px) -->
+  <header class="topbar">
+    <div class="brand-group">
+      <img class="brand-logo" src="./logos/elegoo_en.png?v=1" alt="ELEGOO" />
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span class="brand-title">筹码工坊</span>
+    </div>
+
+    <!-- 4-Step Guided Flow -->
+    <nav class="step-nav" aria-label="设计步骤">
+      <button class="step-pill active" data-step="1" type="button"><b>1</b><span>款式</span></button>
+      <span class="step-sep"></span>
+      <button class="step-pill" data-step="2" type="button"><b>2</b><span>图案</span></button>
+      <span class="step-sep"></span>
+      <button class="step-pill" data-step="3" type="button"><b>3</b><span>颜色</span></button>
+      <span class="step-sep"></span>
+      <button class="step-pill" data-step="4" type="button"><b>4</b><span>打印</span></button>
+    </nav>
+
+    <div class="top-actions">
+      <button class="icon-only-btn" id="btnUndo" type="button" title="撤销 (Ctrl+Z)" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+      </button>
+      <button class="icon-only-btn" id="btnRedo" type="button" title="重做 (Ctrl+Y)" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+      </button>
+      <button class="icon-only-btn" id="btnHelp" type="button" title="使用说明">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2.1-2.4 3.5"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <button class="btn-primary" id="btnTopExport" type="button">
+        <span>导出</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Left Tabletop Felt Stage (2D Primary + Live 3D PiP / Expandable 3D!) -->
+    <section class="felt-stage" id="feltStage">
+      <!-- Top-left minimal context badges -->
+      <div class="stage-top-bar">
+        <button class="issue-chip hidden" id="issueChipBtn" type="button" title="查看打印提醒">
+          <span class="issue-dot"></span>
+          <span id="issueChipText">0 处提醒</span>
+        </button>
+        <button class="glass-pill-btn" id="btnCoinRef" type="button" title="叠加 1 元硬币 (Ø25mm) 大小参照">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.8" stroke-dasharray="1.8 1.5"/></svg>
+          <span>硬币参照</span>
+        </button>
+      </div>
+
+      <!-- 2D Interactive Chip Canvas -->
+      <canvas id="canvas2d"></canvas>
+
+      <!-- Floating inline toolbar beside selected element -->
+      <div class="inline-elem-bar hidden" id="inlineElemBar">
+        <button class="mini-bar-btn" id="ibUp" type="button" title="上移一层">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10l4-4 4 4"/></svg>
+        </button>
+        <button class="mini-bar-btn" id="ibDown" type="button" title="下移一层">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l4 4 4-4"/></svg>
+        </button>
+        <button class="mini-bar-btn" id="ibCenter" type="button" title="放到正中">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/></svg>
+        </button>
+        <button class="mini-bar-btn" id="ibDup" type="button" title="复制一个">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>
+        </button>
+        <button class="mini-bar-btn danger" id="ibDel" type="button" title="删除">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.5 8h5l.5-8"/></svg>
+        </button>
+      </div>
+
+      <!-- Empty face clickable prompt -->
+      <button class="empty-prompt hidden" id="emptyFacePrompt" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9" stroke-dasharray="3 2.5"/><path d="M12 8v8M8 12h8"/></svg>
+        <span>点此添加图案，或直接拖入图片</span>
+      </button>
+
+      <!-- Bottom-center Mini Flip Chip Control -->
+      <button class="flip-chip-btn" id="btnFlipFace" type="button" title="点击翻面编辑另一面">
+        <canvas id="flipChipMini" width="64" height="64"></canvas>
+        <span id="flipChipLabel">翻到背面</span>
+      </button>
+
+      <!-- Bottom-left tiny spec badge -->
+      <div class="stage-spec-badge" id="stageSpecBadge">40 × 3.0 mm · 省料边条</div>
+
+      <!-- Bottom-right Always-Live 3D PiP (click expand to full stage!) -->
+      <div class="pip-3d-wrap" id="pip3DWrap">
+        <div class="pip-3d-head">
+          <span class="pip-title" id="pipTitle">3D 预览</span>
+          <span class="pip-spinner hidden" id="pipSpinner"></span>
+          <div class="pip-actions">
+            <button class="pip-icon-btn" id="btnExpand3D" type="button" title="放大 / 缩小 3D 视图">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 2.5h3.5V6M6 13.5H2.5V10M13.5 2.5L9.2 6.8M2.5 13.5l4.3-4.3"/></svg>
+            </button>
+          </div>
+        </div>
+        <canvas id="canvas3d"></canvas>
+        <!-- Controls visible only when 3D is expanded -->
+        <div class="expanded-3d-tools" id="expanded3DTools">
+          <button class="glass-pill-btn active" id="camIsoBtn" type="button">斜视</button>
+          <button class="glass-pill-btn" id="camFrontBtn" type="button">顶面</button>
+          <button class="glass-pill-btn" id="camBackBtn" type="button">底面</button>
+          <button class="glass-pill-btn" id="toggleBedBtn" type="button">打印板</button>
+          <button class="glass-pill-btn" id="toggleSilkBtn" type="button">丝绸光泽</button>
+          <label class="clip-slider-pill" title="拖动剖切查看内部结构与暗槽">
+            <span>剖切</span>
+            <input type="range" id="rngClipZ" min="0.4" max="4.2" step="0.2" value="4.2" />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Docked Ivory Step Panel (352px, ZERO scrolling per step!) -->
+    <aside class="side-panel">
+      <!-- STEP 1: STYLE -->
+      <section class="step-pane" id="stepPane1">
+        <div class="pane-head">
+          <h2>选一个款式</h2>
+          <p>真实渲染缩略图，选完随时可改</p>
+        </div>
+        <div class="tpl-thumb-grid" id="templateGrid"></div>
+
+        <div class="field-block">
+          <div class="field-label">尺寸规格</div>
+          <div class="seg-3" id="sizePresetGrid"></div>
+        </div>
+
+        <div class="field-block">
+          <div class="field-label">侧面边条结构</div>
+          <div class="seg-2" id="rimModeGrid">
+            <button class="mode-card active" data-rmode="eco" type="button">
+              <strong>整圈实心芯</strong>
+              <span id="ecoSwapHint">Ø40mm 一体防碎 · 推荐</span>
+            </button>
+            <button class="mode-card" data-rmode="full" type="button">
+              <strong>燕尾贯穿芯</strong>
+              <span id="fullSwapHint">侧面双色贯穿 · 燕尾锁</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="pane-foot">
+          <button class="btn-primary full" data-goto="2" type="button">下一步：放图案</button>
+        </div>
+      </section>
+
+      <!-- STEP 2: CONTENT / PATTERN -->
+      <section class="step-pane hidden" id="stepPane2">
+        <div class="pane-head compact">
+          <div class="pane-head-row">
+            <h2 id="step2FaceTitle">正面图案</h2>
+            <div class="head-mini-actions">
+              <button class="link-btn" id="btnCopyToOtherFace" type="button">复制到背面</button>
+              <button class="link-btn" id="btnAutoArrange" type="button">排整齐</button>
+            </div>
+          </div>
+          <p>点选或拖入图片，多个元素可自由叠放</p>
+        </div>
+
+        <div class="sub-tabs">
+          <button class="sub-tab active" data-src="icon" type="button">图标</button>
+          <button class="sub-tab" data-src="upload" type="button">传图</button>
+          <button class="sub-tab" data-src="text" type="button">文字</button>
+          <button class="sub-tab" data-src="qr" type="button">二维码</button>
+        </div>
+
+        <div class="src-body">
+          <!-- Icons -->
+          <div class="src-pane" id="srcPanelIcon">
+            <div class="src-row-top">
+              <span>24 款可打印矢量图标</span>
+              <button class="tiny-toggle-btn" id="btnToggleIconStack" type="button">+ 叠放</button>
+            </div>
+            <div class="icon-lib-grid" id="iconLibGrid"></div>
+          </div>
+
+          <!-- Upload Image -->
+          <div class="src-pane hidden" id="srcPanelUpload">
+            <div class="dropzone" id="imgDropzone">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <div><strong>拖入图片 / Logo / SVG</strong><span>自动抠底 · 转平滑色块</span></div>
+            </div>
+            <input type="file" id="imgFileInput" accept=".png,.jpg,.jpeg,.webp,.svg,.3mf,image/*" class="hidden" />
+            <div class="good-bad-row">
+              <span class="gb-tag ok">✓ 扁平 Logo · 粗描边插画</span>
+              <span class="gb-tag bad">✗ 复杂照片 · 大面积渐变</span>
+            </div>
+            <div class="brand-logo-strip" aria-label="官方 Logo 一键印制">
+              <button class="logo-pick-btn" data-brand-logo="elegoo_cn_h.png" data-logo-label="ELEGOO爱乐酷" type="button" title="ELEGOO 爱乐酷（横版）"><img src="./logos/elegoo_cn_h.png?v=1" alt="ELEGOO 爱乐酷" /></button>
+              <button class="logo-pick-btn" data-brand-logo="elegoo_en.png" data-logo-label="ELEGOO" type="button" title="ELEGOO 英文"><img src="./logos/elegoo_en.png?v=1" alt="ELEGOO" /></button>
+              <button class="logo-pick-btn" data-brand-logo="elegoo_cn_v.png" data-logo-label="ELEGOO竖版" type="button" title="ELEGOO 爱乐酷（竖版）"><img src="./logos/elegoo_cn_v.png?v=1" alt="ELEGOO 竖版" /></button>
+              <button class="logo-pick-btn" data-brand-logo="elegoo_cn.png" data-logo-label="爱乐酷" type="button" title="爱乐酷中文"><img src="./logos/elegoo_cn.png?v=1" alt="爱乐酷" /></button>
+              <button class="logo-pick-btn" data-brand-logo="elegoo_icon.png" data-logo-label="无限标" type="button" title="ELEGOO 符号"><img src="./logos/elegoo_icon.png?v=1" alt="ELEGOO 符号" /></button>
+            </div>
+            <div class="sample-gallery" id="sampleGallery">
+              <button class="sample-card" data-sample="sample_lucky_cat.png" type="button"><img src="./samples/sample_lucky_cat.png" alt="招财猫" /><span>招财猫</span></button>
+              <button class="sample-card" data-sample="sample_shiba_badge.png" type="button"><img src="./samples/sample_shiba_badge.png" alt="柴犬" /><span>柴犬</span></button>
+              <button class="sample-card" data-sample="sample_penguin_chef.png" type="button"><img src="./samples/sample_penguin_chef.png" alt="企鹅" /><span>企鹅</span></button>
+              <button class="sample-card" data-sample="sample_coffee_cup.png" type="button"><img src="./samples/sample_coffee_cup.png" alt="咖啡" /><span>咖啡</span></button>
+              <button class="sample-card" data-sample="sample_game_pad.png" type="button"><img src="./samples/sample_game_pad.png" alt="手柄" /><span>手柄</span></button>
+              <button class="sample-card" data-sample="sample_ramen_bowl.png" type="button"><img src="./samples/sample_ramen_bowl.png" alt="拉面" /><span>拉面</span></button>
+            </div>
+            <!-- Pre-confirm Color Strip after image vectorization -->
+            <div class="vec-confirm-box hidden" id="vecControlsWrap">
+              <div class="vec-top-row">
+                <div class="compare-mini">
+                  <img id="vecSrcPreview" alt="原图" />
+                  <canvas id="vecOutPreview" width="120" height="120"></canvas>
+                </div>
+                <div class="vec-opts">
+                  <div class="seg-3-sm" id="vecModeBtns">
+                    <button class="pill-btn active" data-vmode="color" type="button">多色</button>
+                    <button class="pill-btn" data-vmode="silhouette" type="button">剪影</button>
+                    <button class="pill-btn" data-vmode="outline" type="button">线稿</button>
+                  </div>
+                  <div class="vec-checks">
+                    <label class="mini-chk"><input type="checkbox" id="chkVecRemoveBg" checked />去底</label>
+                    <button class="link-btn" id="btnEyedropper" type="button">吸管</button>
+                    <button class="link-btn" id="btnClearVecPreview" type="button">关闭</button>
+                  </div>
+                </div>
+              </div>
+              <div class="vec-color-strip" id="vecColorConfirmStrip"></div>
+            </div>
+          </div>
+
+          <!-- Text -->
+          <div class="src-pane hidden" id="srcPanelText">
+            <input class="text-input" id="txtGraphicInput" type="text" placeholder="输入文字或分值数字" value="MAKER" />
+            <div class="font-grid" id="fontPresetGrid"></div>
+            <div class="seg-4" id="txtModeBtns">
+              <button class="pill-btn active" data-tm="straight" type="button">横排</button>
+              <button class="pill-btn" data-tm="top_arc" type="button">上弧</button>
+              <button class="pill-btn" data-tm="bot_arc" type="button">下弧</button>
+              <button class="pill-btn" data-tm="ring" type="button">一圈</button>
+            </div>
+            <div class="row-gap">
+              <button class="btn-secondary flex1 hidden" id="btnUpdateText" type="button">更新选中</button>
+              <button class="btn-primary flex1" id="btnApplyText" type="button">添加到本面</button>
+            </div>
+          </div>
+
+          <!-- QR -->
+          <div class="src-pane hidden" id="srcPanelQr">
+            <input class="text-input" id="qrTextInput" type="text" placeholder="网址或微信号（越短越好扫）" value="https://elegoo.com" />
+            <div class="seg-4" id="qrStyleBtns">
+              <button class="pill-btn active" data-qstyle="square" type="button">方格</button>
+              <button class="pill-btn" data-qstyle="rounded" type="button">圆角</button>
+              <button class="pill-btn" data-qstyle="dots" type="button">圆点</button>
+              <button class="pill-btn" data-qstyle="diamond" type="button">菱形</button>
+            </div>
+            <div class="qr-status-note" id="qrInfoNote">建议用高对比色（如深色码+象牙白底）和短链接。</div>
+            <button class="btn-primary full" id="btnApplyQr" type="button">添加到本面</button>
+          </div>
+        </div>
+
+        <!-- Current Face Elements List -->
+        <div class="elements-dock">
+          <div class="field-label-row">
+            <span id="faceItemsCount">本面元素</span>
+            <button class="link-btn hidden" id="btnClearFaceQuick" type="button">清空这一面</button>
+          </div>
+          <div class="face-items-bar" id="faceItemsBar"></div>
+        </div>
+
+        <div class="pane-foot two-btn">
+          <button class="btn-secondary" data-goto="1" type="button">上一步</button>
+          <button class="btn-primary flex1" data-goto="3" type="button">下一步：配颜色</button>
+        </div>
+      </section>
+
+      <!-- STEP 3: COLORS -->
+      <section class="step-pane hidden" id="stepPane3">
+        <div class="pane-head">
+          <h2>搭配颜色</h2>
+          <p>所有颜色统一由底部料槽管理</p>
+        </div>
+
+        <div class="palette-thumb-grid" id="palettePresetsGrid"></div>
+
+        <div class="field-block">
+          <div class="field-label">部位对应颜色</div>
+          <div class="part-assign-list" id="partAssignList"></div>
+        </div>
+
+        <div class="warn-banner hidden" id="similarColorWarn"></div>
+
+        <div class="field-block">
+          <div class="field-label">内圈装饰与质感</div>
+          <div class="seg-5" id="innerRingGrid"></div>
+          <div class="seg-2" style="margin-top:8px;" id="finishModeGrid">
+            <button class="pill-btn active" data-finish="matte" type="button">哑光 PLA</button>
+            <button class="pill-btn" data-finish="silk" type="button">丝绸光泽</button>
+          </div>
+        </div>
+
+        <div class="pane-foot two-btn">
+          <button class="btn-secondary" data-goto="2" type="button">上一步</button>
+          <button class="btn-primary flex1" data-goto="4" type="button">下一步：去打印</button>
+        </div>
+      </section>
+
+      <!-- STEP 4: PRINT & EXPORT (Single Unified Destination!) -->
+      <section class="step-pane hidden" id="stepPane4">
+        <div class="pane-head">
+          <h2>准备打印</h2>
+          <p>已默认开启 100% 实心与顶面熨平</p>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-row">
+            <span class="field-label">打印机</span>
+            <div class="seg-3-sm" id="expPrinterBtns">
+              <button class="pill-btn active" data-printer="elegoo_cc" type="button">CC2</button>
+              <button class="pill-btn" data-printer="a1_mini" type="button">A1 mini</button>
+              <button class="pill-btn" data-printer="bambu_p1s" type="button">P1S</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="field-label">喷嘴</span>
+            <div class="seg-2-sm" id="nozzleBtns">
+              <button class="pill-btn active" data-nozzle="0.4" type="button">0.4mm</button>
+              <button class="pill-btn" data-nozzle="0.2" type="button">0.2mm</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="field-label">数量</span>
+            <div class="seg-4-sm" id="expCountBtns">
+              <button class="pill-btn active" data-cnt="1" type="button">1</button>
+              <button class="pill-btn" data-cnt="4" type="button">4</button>
+              <button class="pill-btn" data-cnt="9" type="button">9</button>
+              <button class="pill-btn" data-cnt="16" type="button">16</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="field-label">混排</span>
+            <div class="mix-inline">
+              <button class="btn-secondary btn-sm" id="btnAddToPlate" type="button">+ 加入这枚</button>
+              <button class="btn-secondary btn-sm" id="btnPreviewMixedPlate" type="button"><span id="plateQueueCount">看混排 (0)</span></button>
+              <button class="link-btn hidden" id="btnClearPlateQueue" type="button">清空</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="field-label">内部夹层</span>
+            <div class="seg-4-sm" id="cavityModeBtns">
+              <button class="pill-btn active" data-cav="none" type="button">无</button>
+              <button class="pill-btn" data-cav="nfc" type="button">NFC</button>
+              <button class="pill-btn" data-cav="magnet" type="button">磁铁</button>
+              <button class="pill-btn" data-cav="coin" type="button">硬币</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="field-label">穿孔与工艺</span>
+            <div class="mix-inline">
+              <div class="seg-3-sm" id="holeStyleGrid">
+                <button class="pill-btn active" data-hole="none" type="button">无孔</button>
+                <button class="pill-btn" data-hole="inner_hole" type="button">内孔</button>
+                <button class="pill-btn" data-hole="outer_lug" type="button">挂耳</button>
+              </div>
+              <select id="selCraftMode" class="mini-select" aria-label="表面工艺">
+                <option value="flush">平嵌可叠</option>
+                <option value="emboss">微凸浮雕</option>
+                <option value="deboss">凹刻槽</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="field-label">背面效果</span>
+            <div class="seg-2-sm" id="backPlateBtns">
+              <button class="pill-btn active" data-plate="textured_pei" type="button">磨砂 PEI</button>
+              <button class="pill-btn" data-plate="smooth_plate" type="button">光面</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cavity-alert-card hidden" id="cavityAlertCard"></div>
+
+        <!-- 3 Big Honest Metrics -->
+        <div class="big-stat-strip">
+          <div class="big-stat"><strong id="expTime">--</strong><span>预计耗时</span></div>
+          <div class="big-stat"><strong id="expSwap">--</strong><span>换色次数</span></div>
+          <div class="big-stat"><strong id="expWeight">--</strong><span>单枚约重</span></div>
+        </div>
+        <div class="est-note" id="expWasteNote">估算值，以切片软件实际结果为准</div>
+
+        <!-- Compact Health Summary -->
+        <div class="check-compact pass" id="checkSummaryBox">
+          <span class="check-dot" id="chkDot"></span>
+          <span id="checkSummaryText">可以直接打印</span>
+          <button class="link-btn hidden" id="btnOptimizeAll" type="button">一键优化</button>
+        </div>
+
+        <div class="pane-foot col">
+          <button class="btn-primary full lg" id="btnDownload3MF" type="button">下载打印文件 (.3MF)</button>
+          <div class="sub-export-links">
+            <button class="link-btn" id="btnDownloadSTL" type="button">下载 .STL</button>
+            <button class="link-btn" id="btnExportShowcase" type="button">导出展示图</button>
+            <button class="link-btn hidden" id="btnExportMixedPlate3MF" type="button">导出混排 .3MF</button>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Unified Bottom Filament Bar (SINGLE source of truth for ALL colors!) -->
+  <footer class="filament-bar">
+    <span class="fb-label">颜色</span>
+    <div class="slot-strip" id="slotStrip"></div>
+    <span class="fb-tip" id="fbTip">点色块换真实耗材色 · 所有部位共用</span>
+  </footer>
+
+  <!-- Elegoo PLA Real Swatch Picker Popover -->
+  <div class="swatch-popover hidden" id="swatchPopover">
+    <div class="sp-head">
+      <span id="spTitle">选择颜色</span>
+      <button class="sp-close" id="spClose" type="button">×</button>
+    </div>
+    <div class="sp-grid" id="spGrid"></div>
+    <div class="sp-custom-row">
+      <span>自定义</span>
+      <input type="color" id="spNativeColor" value="#1F2227" />
+      <button class="link-btn danger hidden" id="spRemoveBtn" type="button">删掉这个颜色</button>
+    </div>
+  </div>
+
+  <!-- Post-Export Completion Modal -->
+  <div class="modal-backdrop hidden" id="doneModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>已开始下载</h3>
+        <button class="modal-close" id="btnCloseDone" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="done-file" id="doneFileName">chip_40mm_eco.3mf</div>
+        <ol class="done-steps" id="doneStepsList">
+          <li>用 ElegooSlicer 或 Bambu Studio 打开这个文件</li>
+          <li>确认软件里的耗材颜色顺序与下方一致</li>
+          <li>直接切片打印（已自动开启实心与顶面熨平）</li>
+        </ol>
+        <div class="done-colors" id="doneColorsRow"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-secondary" id="btnDoneShowcase" type="button">下载展示图</button>
+        <button class="btn-primary" id="btnDoneOk" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help Modal -->
+  <div class="modal-backdrop hidden" id="helpModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>快速上手</h3>
+        <button class="modal-close" id="btnCloseHelp" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <ol class="done-steps">
+          <li><strong>选款式</strong>：点右侧 8 张效果图，或者一键生成「计分套装」</li>
+          <li><strong>放图案</strong>：点选图标、拖入图片、加免费字体或二维码</li>
+          <li><strong>配颜色</strong>：所有颜色统一在底部色块条修改</li>
+          <li><strong>去打印</strong>：选数量和夹层（NFC / 磁铁 / 1元硬币），下载 .3MF</li>
+        </ol>
+        <p class="help-hint">快捷键：<code>Ctrl+Z</code> 撤销 · <code>Ctrl+Y</code> 重做 · <code>方向键</code> 微调 · <code>Delete</code> 删除。把导出的 .3MF 拖回页面即可继续改。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-secondary" id="btnResetAll" type="button">重置设计</button>
+        <button class="btn-primary" id="btnHelpOk" type="button">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toastBox"></div>
+
+  <script type="module" src="./app.js?v=25"></script>
+</body>
+</html>

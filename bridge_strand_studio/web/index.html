@@ -143,6 +143,62 @@
   .header-export-btn:hover { background: var(--accent-hover); }
   .header-export-btn:active { transform: translateY(1px); }
 
+  /* Mode Switcher Segmented Pill in Header */
+  .mode-switch {
+    display: inline-flex;
+    align-items: center;
+    background: #ece6dc;
+    border: 1px solid #dbd2c4;
+    border-radius: 9px;
+    padding: 2px;
+    gap: 2px;
+    margin-left: 6px;
+    flex-shrink: 0;
+  }
+  .mode-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: none;
+    background: transparent;
+    color: var(--header-muted);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s, color 0.14s, box-shadow 0.14s;
+  }
+  .mode-pill svg { width: 13px; height: 13px; stroke-width: 2; flex-shrink: 0; }
+  .mode-pill:hover { color: var(--header-text); }
+  .mode-pill.active {
+    background: #211c18;
+    color: #f6f2ec;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  }
+  .mode-pill.active.tree {
+    background: #2d6a4f;
+    color: #f6f2ec;
+  }
+  .guide-content { display: flex; flex-direction: column; gap: 12px; }
+  .guide-content.hidden { display: none; }
+  .export-sub-toggle {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-dim);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 8px 12px;
+    margin-top: -2px;
+    cursor: pointer;
+  }
+  .export-sub-toggle.show { display: flex; }
+  .export-sub-toggle input { width: 15px; height: 15px; accent-color: #2d6a4f; cursor: pointer; }
+
   /* Full-bleed Studio Workspace (warm graphite-taupe cyclorama) */
   .main {
     position: relative;
@@ -1059,12 +1115,20 @@
     </svg>
     <span>胡须造型工坊</span>
     <span class="brand-sub">免支撑 3D 打印</span>
+    <div class="mode-switch" role="tablist" aria-label="生成模式切换">
+      <button type="button" class="mode-pill active" id="mode-btn-beard" role="tab" aria-selected="true" onclick="switchMode('santa_beard')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9c3 0 5-2 8-2s5 2 8 2c0 7-3.5 11-8 11S4 16 4 9z"/></svg>
+        <span>圣诞胡须</span>
+      </button>
+      <button type="button" class="mode-pill tree" id="mode-btn-tree" role="tab" aria-selected="false" onclick="switchMode('christmas_tree')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l-5 7h3l-4 7h12l-4-7h3z"/><path d="M12 17v4"/></svg>
+        <span>圣诞树</span>
+      </button>
+    </div>
   </div>
   <div class="header-right">
-    <select id="printerProfile" class="header-select" onchange="onExportOptionsChange()" title="选择目标打印机切片配置">
-      <option value="elegoo_cc" selected>Elegoo CC / CC2 (256mm)</option>
-      <option value="a1_mini">Bambu A1 mini (180mm)</option>
-    </select>
+    <span class="header-select" style="cursor:default;pointer-events:none;min-width:auto;" title="当前预设切片机型">Elegoo CC / CC2 (256mm)</span>
+    <input type="hidden" id="printerProfile" value="elegoo_cc" />
     <div class="header-divider"></div>
     <button class="header-ghost-btn" id="openGuideBtn" onclick="toggleGuideModal(true)">佩戴指南</button>
     <button class="header-ghost-btn" id="shareConfigBtn" onclick="shareConfig()" title="复制当前参数链接">分享</button>
@@ -1097,7 +1161,7 @@
           <span>定型治具</span>
         </button>
       </div>
-      <div class="dock-group">
+      <div class="dock-group" id="auxDockGroup">
         <button class="dock-btn" id="toggleHeadBtn" onclick="toggleMannequinHead()" title="显示或隐藏参考头模与圣诞帽">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
           <span>头模</span>
@@ -1177,8 +1241,8 @@
   <!-- RIGHT FLOATING PARAMETER & EXPORT CARD (MakerLab Make My Vase style!) -->
   <aside class="param-panel">
     <div class="panel-header">
-      <div class="panel-title">胡须定制</div>
-      <div class="presets">
+      <div class="panel-title" id="panelTitleEl">胡须定制</div>
+      <div class="presets" id="presetBtns">
         <button class="preset-btn active" data-preset="santa_classic" onclick="applyPreset('santa_classic', this)">经典</button>
         <button class="preset-btn" data-preset="santa_deluxe" onclick="applyPreset('santa_deluxe', this)">超长</button>
         <button class="preset-btn" data-preset="santa_kids" onclick="applyPreset('santa_kids', this)">儿童</button>
@@ -1197,7 +1261,7 @@
 
     <div class="panel-footer">
       <button class="panel-footer-link" onclick="toggleExportModal(true)">
-        <span>导出清单（.3MF / .STL / 挂耳钩 / 治具）</span>
+        <span id="panelFooterText">导出清单（.3MF / .STL / 挂耳钩 / 治具）</span>
         <span class="arrow">→</span>
       </button>
     </div>
@@ -1220,7 +1284,7 @@
     <div class="export-list">
       <div class="export-row primary">
         <div class="export-row-info">
-          <div class="export-row-title"><span class="export-step-num">1</span>主胡须（含 0.65mm 易剪牺牲墙）</div>
+          <div class="export-row-title" id="exportMainTitle"><span class="export-step-num">1</span>主胡须（含 0.65mm 易剪牺牲墙）</div>
           <div class="export-row-desc" id="exportMainDesc">推荐下载 .3MF，已内置桥接速度、关闭支撑与单层薄墙参数。</div>
         </div>
         <div class="export-row-actions">
@@ -1228,6 +1292,11 @@
           <button class="btn-export-3mf" id="export3mfBtn" onclick="exportFile('3mf')">导出 .3MF</button>
         </div>
       </div>
+
+      <label class="export-sub-toggle" id="treeMulticolorRow">
+        <span>双色 .3MF 输出（树身当前色 + 暖金顶星）</span>
+        <input type="checkbox" id="multicolorExport" onchange="onExportOptionsChange()" />
+      </label>
 
       <div class="export-row" id="exportHooksRow">
         <div class="export-row-info">
@@ -1266,36 +1335,56 @@
 <div class="modal-backdrop" id="guideModal" onclick="if(event.target===this) toggleGuideModal(false)">
   <div class="modal-card">
     <div class="modal-head">
-      <h2>佩戴固定与热水定型说明</h2>
+      <h2 id="guideModalTitle">佩戴固定与热水定型说明</h2>
       <button class="modal-close" onclick="toggleGuideModal(false)">关闭</button>
     </div>
 
-    <div class="guide-hero">
-      <img src="./assets/guide_hot_water.webp?v=1" alt="70°C 热水定型示意图" />
-      <div class="guide-hero-caption">
-        <strong>70°C 温水定型工艺</strong>
-        <span>浸 3 秒软化 · 过冷水 5 秒锁形</span>
+    <div class="guide-content" id="beardGuideContent">
+      <div class="guide-hero">
+        <img src="./assets/guide_hot_water.webp?v=1" alt="70°C 热水定型示意图" />
+        <div class="guide-hero-caption">
+          <strong>70°C 温水定型工艺</strong>
+          <span>浸 3 秒软化 · 过冷水 5 秒锁形</span>
+        </div>
+      </div>
+
+      <div class="guide-grid">
+        <div class="guide-box">
+          <h4>固定佩戴</h4>
+          两侧鬓角顶角有加厚耳挂孔。可导出「可打印挂耳钩 .3MF」平放免支撑打印（约 7 分钟），分瓣弹性卡扣从内向外卡入圆孔即可挂耳旋转贴合；也可用口罩松紧带。
+        </div>
+        <div class="guide-box">
+          <h4>亲肤贴合</h4>
+          嘴部镂空、鼻下边缘与脸颊边均做 0.55 mm 内倒角。发丝根部只埋入外层，内壁保留完整光滑面；长时间佩戴可在内侧两颊贴 3 mm 海绵条。
+        </div>
+      </div>
+
+      <div class="step-list">
+        <div class="step-item"><span class="step-num-dot">1</span><div><strong>剪除牺牲墙</strong> — 打印完成后，用斜口钳贴着 0.65 mm 双圈牺牲墙内侧根部齐边剪下，避免硬扯拉断细丝。</div></div>
+        <div class="step-item"><span class="step-num-dot">2</span><div><strong>卡入弧面分流塞</strong> — 将治具中的弧面塞块（已按脸宽留 1.5 mm 松量并带导角）从内侧轻松卡进嘴洞，倒 V 脊对准人中，防止热水塑形时上唇胡须下塌封口。</div></div>
+        <div class="step-item"><span class="step-num-dot">3</span><div><strong>70°C 热水浸 3 秒</strong> — 用 68–75°C 热水整副浸入 3 秒，物理控温不会融化粘连，细丝受热均匀。</div></div>
+        <div class="step-item"><span class="step-num-dot">4</span><div><strong>分缝与顺毛</strong> — 趁热沿分流塞 V 脊将上唇胡须向两侧轻抹展开，再用宽齿梳从上往下贴弧轻梳 2–3 次。</div></div>
+        <div class="step-item"><span class="step-num-dot">5</span><div><strong>卷尾与冷水定型</strong> — 下巴发尾轻绕 Ø12 mm 卷毛棒 2 秒，随后整副过冷水 5 秒锁定形状，取下塞块穿耳绳即可。</div></div>
+        <div class="step-item"><span class="step-num-dot">+</span><div><strong>可选 · 加长片贴合组装</strong> — 单独打印加长片并剪墙定型后，将顶边光滑的内侧搭接背板紧贴在主胡须下巴内壁（无脆弱卡脚、主胡须无开槽）；可贴一条双面纳米胶/魔术贴（随时可拆换短胡子），或涂少许热熔胶/502 永久粘牢。</div></div>
       </div>
     </div>
 
-    <div class="guide-grid">
-      <div class="guide-box">
-        <h4>固定佩戴</h4>
-        两侧鬓角顶角有加厚耳挂孔。可导出「可打印挂耳钩 .3MF」平放免支撑打印（约 7 分钟），分瓣弹性卡扣从内向外卡入圆孔即可挂耳旋转贴合；也可用口罩松紧带。
+    <div class="guide-content hidden" id="treeGuideContent">
+      <div class="guide-grid">
+        <div class="guide-box">
+          <h4>无外壳 · 1.05mm 实心松针直打</h4>
+          对标 4 款热门实测参考：极细锥芯 + 黄金角螺旋排布的 <strong>1.05 mm 宽 × 0.20 mm 厚</strong> 水平松针，切片器会自动切为往返双线松枝，<strong>零外墙、零剪除、下盘即成品</strong>。
+        </div>
+        <div class="guide-box">
+          <h4>默认参数即可打</h4>
+          导出 .3MF 沿用标准参数：<strong>0.20 mm 层高 · 90% 风扇 · 零支撑 · 220°C</strong>，无需关风扇或改回抽。若机器 AI 提示“炒面”，点击继续打印即可。开启 LED 槽后<strong>仅限电子茶烛，严禁明火</strong>。
+        </div>
       </div>
-      <div class="guide-box">
-        <h4>亲肤贴合</h4>
-        嘴部镂空、鼻下边缘与脸颊边均做 0.55 mm 内倒角。发丝根部只埋入外层，内壁保留完整光滑面；长时间佩戴可在内侧两颊贴 3 mm 海绵条。
+      <div class="step-list">
+        <div class="step-item"><span class="step-num-dot">1</span><div><strong>免支撑直打</strong> — 导出 .3MF 直接切片打印，无需开支撑、无需剪外墙。</div></div>
+        <div class="step-item"><span class="step-num-dot">2</span><div><strong>茂密档复刻原版</strong> — 默认「标准」层距 0.40 mm 更快出件；切换「茂密」层距 0.20 mm 即与 90_albero 等参考款同密度。</div></div>
+        <div class="step-item"><span class="step-num-dot">3</span><div><strong>插接顶星</strong> — 独立平放打印的斜切五角星已与树身保持 8 mm 以上安全间距，下盘直接插入树顶小孔。</div></div>
       </div>
-    </div>
-
-    <div class="step-list">
-      <div class="step-item"><span class="step-num-dot">1</span><div><strong>剪除牺牲墙</strong> — 打印完成后，用斜口钳贴着 0.65 mm 双圈牺牲墙内侧根部齐边剪下，避免硬扯拉断细丝。</div></div>
-      <div class="step-item"><span class="step-num-dot">2</span><div><strong>卡入弧面分流塞</strong> — 将治具中的弧面塞块（已按脸宽留 1.5 mm 松量并带导角）从内侧轻松卡进嘴洞，倒 V 脊对准人中，防止热水塑形时上唇胡须下塌封口。</div></div>
-      <div class="step-item"><span class="step-num-dot">3</span><div><strong>70°C 热水浸 3 秒</strong> — 用 68–75°C 热水整副浸入 3 秒，物理控温不会融化粘连，细丝受热均匀。</div></div>
-      <div class="step-item"><span class="step-num-dot">4</span><div><strong>分缝与顺毛</strong> — 趁热沿分流塞 V 脊将上唇胡须向两侧轻抹展开，再用宽齿梳从上往下贴弧轻梳 2–3 次。</div></div>
-      <div class="step-item"><span class="step-num-dot">5</span><div><strong>卷尾与冷水定型</strong> — 下巴发尾轻绕 Ø12 mm 卷毛棒 2 秒，随后整副过冷水 5 秒锁定形状，取下塞块穿耳绳即可。</div></div>
-      <div class="step-item"><span class="step-num-dot">+</span><div><strong>可选 · 加长片贴合组装</strong> — 单独打印加长片并剪墙定型后，将顶边光滑的内侧搭接背板紧贴在主胡须下巴内壁（无脆弱卡脚、主胡须无开槽）；可贴一条双面纳米胶/魔术贴（随时可拆换短胡子），或涂少许热熔胶/502 永久粘牢。</div></div>
     </div>
   </div>
 </div>
@@ -1314,6 +1403,10 @@ let customStlName = "";
 
 const PART_COLORS = {
   inner_mask: [0.80, 0.83, 0.87],
+  base_pedestal: [0.42, 0.27, 0.14],
+  inner_core: [0.18, 0.42, 0.31],
+  topper_star: [0.92, 0.72, 0.22],
+  styled_star: [0.94, 0.75, 0.24],
   base: [0.22, 0.72, 0.35],
   frame: [0.20, 0.60, 0.90],
   subject: [0.96, 0.85, 0.45],
@@ -1334,6 +1427,10 @@ const PART_COLORS = {
 
 const PART_LABELS = {
   inner_mask: "主胡须底托",
+  base_pedestal: "钟形底座",
+  inner_core: "树芯",
+  topper_star: "插接顶星（平放打印）",
+  styled_star: "顶星",
   base: "底座",
   frame: "外框",
   subject: "主体",
@@ -1353,6 +1450,25 @@ const PART_LABELS = {
 };
 
 const SCHEMAS = {
+  christmas_tree: [
+    {
+      group: "圣诞树尺寸",
+      items: [
+        { k: "tree_style", label: "树形款式", type: "select", options: [["classic", "修长云杉"], ["tiered", "分层冷杉"], ["mini", "迷你小树"]], def: "classic" },
+        { k: "tree_height", label: "树高 (mm)", type: "range", min: 44, max: 170, step: 2, def: 112 },
+        { k: "base_diameter", label: "底部直径 (mm)", type: "range", min: 30, max: 120, step: 2, def: 58 },
+        { k: "branch_length", label: "针叶长度 (mm)", type: "range", min: 10, max: 32, step: 1, def: 24 },
+        { k: "trunk_height", label: "底座高度 (mm)", type: "range", min: 4.4, max: 14, step: 0.4, def: 7.6 },
+        { k: "tier_count", label: "分层数", type: "range", min: 4, max: 8, step: 1, def: 6 },
+        { k: "led_cavity", label: "LED 茶烛槽", type: "bool", def: false },
+        { k: "include_star", label: "插接顶星", type: "bool", def: false },
+        { k: "hanging_loop", label: "顶部挂环", type: "bool", def: false },
+        { k: "z_pitch", label: "层距 (mm)", type: "range", min: 0.20, max: 0.80, step: 0.20, def: 0.40 },
+        { k: "xy_pitch_inner", label: "周向间距 (mm)", type: "range", min: 1.8, max: 3.6, step: 0.2, def: 2.60 },
+        { k: "strand_width", label: "针叶宽度 (mm)", type: "range", min: 0.90, max: 1.25, step: 0.05, def: 1.02 },
+      ],
+    },
+  ],
   santa_beard: [
     {
       group: "尺寸与款式",
@@ -1550,6 +1666,96 @@ const BEARD_COLOR_PRESETS = [
 ];
 let beardColorHex = "#F5F5F7";
 
+const TREE_COLOR_PRESETS = [
+  { hex: "#2D6A4F", label: "森林绿" },
+  { hex: "#1B4332", label: "深云杉" },
+  { hex: "#6B9080", label: "雾松绿" },
+  { hex: "#F0F2F5", label: "雪霜白" },
+  { hex: "#C9A45C", label: "香槟金" },
+  { hex: "#9E2A2B", label: "圣诞红" },
+];
+let treeColorHex = "#2D6A4F";
+
+function setTreeColor(hex) {
+  if (!/^#[0-9a-f]{6}$/i.test(String(hex || ""))) return;
+  treeColorHex = hex.toUpperCase();
+  renderControls();
+  renderLegend();
+  renderGL();
+}
+
+const TREE_STYLES = {
+  classic: { label: "修长云杉", tree_height: 112, base_diameter: 58, branch_length: 24, trunk_height: 7.6, tier_count: 6, include_star: false, hanging_loop: false, led_cavity: false },
+  tiered:  { label: "分层冷杉", tree_height: 122, base_diameter: 66, branch_length: 26, trunk_height: 8.0, tier_count: 6, include_star: false, hanging_loop: false, led_cavity: false },
+  mini:    { label: "迷你小树", tree_height: 60,  base_diameter: 36, branch_length: 14, trunk_height: 5.0, tier_count: 5, include_star: false, hanging_loop: false, led_cavity: false },
+};
+
+const TREE_SIZE_LEVELS = {
+  small: { label: "小号", tree_height: 80,  base_diameter: 44, branch_length: 18, trunk_height: 6.0 },
+  std:   { label: "标准", tree_height: 112, base_diameter: 58, branch_length: 24, trunk_height: 7.6 },
+  tall:  { label: "高挑", tree_height: 142, base_diameter: 72, branch_length: 28, trunk_height: 9.0 },
+};
+
+const TREE_DENSITY_LEVELS = {
+  light: { label: "舒展", z_pitch: 0.60, xy_pitch_inner: 3.10 },
+  std:   { label: "标准", z_pitch: 0.40, xy_pitch_inner: 2.60 },
+  lush:  { label: "茂密", z_pitch: 0.20, xy_pitch_inner: 2.20 },
+};
+
+function setTreeStyle(k) {
+  const cfg = TREE_STYLES[k];
+  if (!cfg) return;
+  document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+  const p = paramValues.christmas_tree;
+  p.tree_style = k;
+  p.tree_height = cfg.tree_height;
+  p.base_diameter = cfg.base_diameter;
+  p.branch_length = cfg.branch_length;
+  p.trunk_height = cfg.trunk_height;
+  p.include_star = cfg.include_star;
+  p.hanging_loop = cfg.hanging_loop;
+  p.led_cavity = cfg.led_cavity;
+  if (cfg.tier_count) p.tier_count = cfg.tier_count;
+  renderControls();
+  generateNow();
+}
+
+function setTreeSize(k) {
+  const cfg = TREE_SIZE_LEVELS[k];
+  if (!cfg) return;
+  const p = paramValues.christmas_tree;
+  p.tree_height = cfg.tree_height;
+  p.base_diameter = cfg.base_diameter;
+  p.branch_length = cfg.branch_length;
+  p.trunk_height = cfg.trunk_height;
+  renderControls();
+  generateNow();
+}
+
+function setTreeDensity(k) {
+  const cfg = TREE_DENSITY_LEVELS[k];
+  if (!cfg) return;
+  const p = paramValues.christmas_tree;
+  p.z_pitch = cfg.z_pitch;
+  p.xy_pitch_inner = cfg.xy_pitch_inner;
+  renderControls();
+  generateNow();
+}
+
+function detectTreeSize() {
+  const h = Number(paramValues.christmas_tree.tree_height);
+  if (h <= 88) return "small";
+  if (h >= 126) return "tall";
+  return "std";
+}
+
+function detectTreeDensity() {
+  const zp = Number(paramValues.christmas_tree.z_pitch);
+  if (zp >= 0.52) return "light";
+  if (zp <= 0.28) return "lush";
+  return "std";
+}
+
 function hexToRgb01(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
   if (!m) return [0.96, 0.96, 0.97];
@@ -1707,6 +1913,111 @@ function buildControlEl(it, val) {
 function renderControls() {
   const box = document.getElementById("controlsContainer");
   box.innerHTML = "";
+  if (currentMode === "christmas_tree") {
+    const p = paramValues.christmas_tree;
+    const curStyle = p.tree_style || "classic";
+    const curSize = detectTreeSize();
+    const curDen = detectTreeDensity();
+
+    const styleIcons = {
+      classic: `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3l-8 15h16L18 3z"/><path d="M18 18v3"/></svg>`,
+      tiered:  `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 2l-5 7h3l-5 5h3l-5 5h18l-5-5h3l-5-5h3l-5-7z"/><path d="M18 19v3"/></svg>`,
+      mini:    `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="4" r="2"/><path d="M18 6l-5 11h10L18 6z"/><path d="M18 17v3"/></svg>`,
+    };
+    const sizeIcons = {
+      small: `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8l-4 10h8l-4-10z"/></svg>`,
+      std:   `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 4l-6 14h12L18 4z"/></svg>`,
+      tall:  `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 2l-7 17h14L18 2z"/></svg>`,
+    };
+    const denIcons = {
+      light: `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 6h20M11 12h14M14 18h8"/></svg>`,
+      std:   `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M7 4h22M9 9h18M11 14h14M13 19h10"/></svg>`,
+      lush:  `<svg viewBox="0 0 36 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3h24M8 7h20M10 11h16M12 15h12M14 19h8"/></svg>`,
+    };
+
+    const s0 = document.createElement("div");
+    s0.className = "section";
+    s0.innerHTML = `
+      <div class="section-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l-6 9h3l-4 7h14l-4-7h3z"/></svg><span>树形款式</span></div>
+      <div class="tile-grid">
+        ${Object.entries(TREE_STYLES).map(([k, cfg]) =>
+          `<button type="button" class="opt-tile ${curStyle === k ? "active" : ""}" onclick="setTreeStyle('${k}')">${styleIcons[k]}<span>${cfg.label}</span></button>`
+        ).join("")}
+      </div>
+    `;
+    box.appendChild(s0);
+
+    const s1 = document.createElement("div");
+    s1.className = "section";
+    s1.innerHTML = `
+      <div class="section-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/></svg><span>整体高度</span></div>
+      <div class="tile-grid">
+        ${Object.entries(TREE_SIZE_LEVELS).map(([k, cfg]) =>
+          `<button type="button" class="opt-tile ${curSize === k ? "active" : ""}" onclick="setTreeSize('${k}')">${sizeIcons[k]}<span>${cfg.label}</span></button>`
+        ).join("")}
+      </div>
+    `;
+    box.appendChild(s1);
+
+    const s2 = document.createElement("div");
+    s2.className = "section";
+    s2.innerHTML = `
+      <div class="section-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>针叶密度</span></div>
+      <div class="tile-grid">
+        ${Object.entries(TREE_DENSITY_LEVELS).map(([k, cfg]) =>
+          `<button type="button" class="opt-tile ${curDen === k ? "active" : ""}" onclick="setTreeDensity('${k}')">${denIcons[k]}<span>${cfg.label}</span></button>`
+        ).join("")}
+      </div>
+    `;
+    box.appendChild(s2);
+
+    const colorRow = document.createElement("div");
+    colorRow.className = "swatch-row";
+    const curHexU = treeColorHex.toUpperCase();
+    const isCustomHex = !TREE_COLOR_PRESETS.some(c => c.hex.toUpperCase() === curHexU);
+    colorRow.innerHTML = `
+      <span class="swatch-label">树身颜色</span>
+      <div class="swatch-list">
+        ${TREE_COLOR_PRESETS.map(c =>
+          `<button type="button" class="color-swatch ${curHexU === c.hex.toUpperCase() ? "active" : ""}" style="background:${c.hex};" title="${c.label}" onclick="setTreeColor('${c.hex}')"></button>`
+        ).join("")}
+        <label class="color-picker-wrap" title="自定义颜色"${isCustomHex ? ` style="background:${curHexU};border-style:solid;border-color:#f5efe6;box-shadow:0 0 0 2px #2d6a4f;"` : ""}>
+          ${isCustomHex ? "" : "+"}
+          <input type="color" value="${curHexU}" oninput="setTreeColor(this.value)" />
+        </label>
+      </div>
+    `;
+    box.appendChild(colorRow);
+
+    const togCard = document.createElement("div");
+    togCard.className = "toggle-card";
+    togCard.innerHTML = `
+      <label class="toggle"><span>LED 茶烛槽（Ø38mm）</span><input type="checkbox" ${p.led_cavity ? "checked" : ""} onchange="paramValues.christmas_tree.led_cavity=this.checked;generateNow();" /></label>
+      <label class="toggle"><span>独立插接顶星（免支撑）</span><input type="checkbox" ${p.include_star ? "checked" : ""} onchange="paramValues.christmas_tree.include_star=this.checked;if(this.checked)paramValues.christmas_tree.hanging_loop=false;renderControls();generateNow();" /></label>
+      <label class="toggle"><span>顶部挂环（挂件/钥匙扣）</span><input type="checkbox" ${p.hanging_loop ? "checked" : ""} onchange="paramValues.christmas_tree.hanging_loop=this.checked;if(this.checked)paramValues.christmas_tree.include_star=false;renderControls();generateNow();" /></label>
+    `;
+    box.appendChild(togCard);
+
+    const det = document.createElement("details");
+    det.className = "adv-box";
+    if (fineTuneOpen) det.open = true;
+    det.addEventListener("toggle", () => { fineTuneOpen = det.open; });
+    const sum = document.createElement("summary");
+    sum.innerHTML = `<span>微调尺寸</span><span class="adv-arrow">▸</span>`;
+    det.appendChild(sum);
+    const body = document.createElement("div");
+    body.className = "adv-body";
+    body.appendChild(buildControlEl({ k: "tree_height", label: "树高 (mm)", type: "range", min: 48, max: 170, step: 2 }, p.tree_height));
+    body.appendChild(buildControlEl({ k: "base_diameter", label: "底部直径 (mm)", type: "range", min: 36, max: 136, step: 2 }, p.base_diameter));
+    body.appendChild(buildControlEl({ k: "branch_length", label: "针叶长度 (mm)", type: "range", min: 10, max: 30, step: 1 }, p.branch_length));
+    if (curStyle === "tiered") {
+      body.appendChild(buildControlEl({ k: "tier_count", label: "分层数", type: "range", min: 3, max: 5, step: 1 }, p.tier_count));
+    }
+    det.appendChild(body);
+    box.appendChild(det);
+    return;
+  }
+
   const p = paramValues.santa_beard;
   const curStyle = p.beard_style || "santa";
   const curMount = p.mount_style || "ear_loop";
@@ -1885,8 +2196,80 @@ function onStlUpload(input) {
   reader.readAsArrayBuffer(file);
 }
 
+function syncModeChrome() {
+  const isTree = currentMode === "christmas_tree";
+  const bBtn = document.getElementById("mode-btn-beard");
+  const tBtn = document.getElementById("mode-btn-tree");
+  if (bBtn) { bBtn.classList.toggle("active", !isTree); bBtn.setAttribute("aria-selected", !isTree ? "true" : "false"); }
+  if (tBtn) { tBtn.classList.toggle("active", isTree); tBtn.setAttribute("aria-selected", isTree ? "true" : "false"); }
+
+  const titleEl = document.getElementById("panelTitleEl");
+  if (titleEl) titleEl.textContent = isTree ? "圣诞树定制" : "胡须定制";
+
+  const presetBox = document.getElementById("presetBtns");
+  if (presetBox) {
+    if (isTree) {
+      presetBox.innerHTML = `
+        <button class="preset-btn active" data-preset="tree_classic" onclick="applyPreset('tree_classic', this)">桌面</button>
+        <button class="preset-btn" data-preset="tree_tiered" onclick="applyPreset('tree_tiered', this)">宝塔</button>
+        <button class="preset-btn" data-preset="tree_mini" onclick="applyPreset('tree_mini', this)">挂件</button>
+      `;
+    } else {
+      presetBox.innerHTML = `
+        <button class="preset-btn active" data-preset="santa_classic" onclick="applyPreset('santa_classic', this)">经典</button>
+        <button class="preset-btn" data-preset="santa_deluxe" onclick="applyPreset('santa_deluxe', this)">超长</button>
+        <button class="preset-btn" data-preset="santa_kids" onclick="applyPreset('santa_kids', this)">儿童</button>
+      `;
+    }
+  }
+
+  const heatTitle = document.querySelector("#heatPanel h4");
+  if (heatTitle) heatTitle.textContent = isTree ? "热水下垂模拟" : "热水定型模拟";
+  const heatLink = document.querySelector("#heatPanel a");
+  if (heatLink) heatLink.textContent = isTree ? "定型步骤" : "70°C 步骤";
+  const guideBtn = document.getElementById("openGuideBtn");
+  if (guideBtn) guideBtn.textContent = isTree ? "定型指南" : "佩戴指南";
+  const gTitle = document.getElementById("guideModalTitle");
+  if (gTitle) gTitle.textContent = isTree ? "圣诞树拆墙与热水定型说明" : "佩戴固定与热水定型说明";
+  const bgc = document.getElementById("beardGuideContent");
+  const tgc = document.getElementById("treeGuideContent");
+  if (bgc) bgc.classList.toggle("hidden", isTree);
+  if (tgc) tgc.classList.toggle("hidden", !isTree);
+
+  const footText = document.getElementById("panelFooterText");
+  if (footText) footText.textContent = isTree ? "导出清单（.3MF / .STL · 含顶星选项）" : "导出清单（.3MF / .STL / 挂耳钩 / 治具）";
+
+  const expTitle = document.getElementById("exportMainTitle");
+  if (expTitle) {
+    expTitle.innerHTML = isTree
+      ? `<span class="export-step-num">1</span>无外壳仿真圣诞树（悬空双线松针直打）`
+      : `<span class="export-step-num">1</span>主胡须（含 0.65mm 易剪牺牲墙）`;
+  }
+  const stgCutBtn = document.getElementById("stg-cut");
+  if (stgCutBtn) stgCutBtn.style.display = isTree ? "none" : "flex";
+  const stgStyledLabel = document.querySelector("#stg-styled span");
+  if (stgStyledLabel) stgStyledLabel.textContent = isTree ? "垂坠效果" : "定型效果";
+  const treeMc = document.getElementById("treeMulticolorRow");
+  if (treeMc) {
+    treeMc.classList.toggle("show", isTree);
+    const mcSpan = treeMc.querySelector("span");
+    if (mcSpan) mcSpan.textContent = "双色 .3MF 输出（棕木钟形底座 + 树身当前色）";
+  }
+  if (!isTree) {
+    const mcChk = document.getElementById("multicolorExport");
+    if (mcChk) mcChk.checked = false;
+  }
+}
+
 function switchMode(mode) {
-  currentMode = "santa_beard";
+  currentMode = (mode === "christmas_tree") ? "christmas_tree" : "santa_beard";
+  viewStage = (currentMode === "christmas_tree") ? "styled" : "print";
+  showMannequinHead = false;
+  ["print", "cut", "styled", "jig"].forEach(s => {
+    const el = document.getElementById("stg-" + s);
+    if (el) el.classList.toggle("active", s === viewStage);
+  });
+  syncModeChrome();
   renderControls();
   generateNow();
 }
@@ -1895,7 +2278,33 @@ function applyPreset(name, btn) {
   document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
   if (btn) btn.classList.add("active");
   customStlBase64 = null; customStlName = "";
+  if (name === "tree_classic" || name === "tree_tiered" || name === "tree_mini") {
+    currentMode = "christmas_tree";
+    const key = name.replace("tree_", "");
+    const cfg = TREE_STYLES[key] || TREE_STYLES.classic;
+    Object.assign(paramValues.christmas_tree, {
+      tree_style: key,
+      tree_height: cfg.tree_height,
+      base_diameter: cfg.base_diameter,
+      branch_length: cfg.branch_length,
+      trunk_height: cfg.trunk_height,
+      tier_count: cfg.tier_count || 4,
+      led_cavity: cfg.led_cavity,
+      include_star: cfg.include_star,
+      hanging_loop: cfg.hanging_loop,
+      z_pitch: key === "mini" ? 0.40 : 0.40,
+      xy_pitch_inner: key === "mini" ? 2.40 : 2.60,
+      strand_width: 1.05,
+    });
+    syncModeChrome();
+    document.querySelectorAll(".preset-btn").forEach(b => b.classList.toggle("active", b.dataset.preset === name));
+    renderControls();
+    generateNow();
+    return;
+  }
   currentMode = "santa_beard";
+  syncModeChrome();
+  document.querySelectorAll(".preset-btn").forEach(b => b.classList.toggle("active", b.dataset.preset === name));
   if (name === "santa_classic") {
     Object.assign(paramValues.santa_beard, { beard_style: "santa", jaw_width: 136, jaw_depth: 82, wrap_angle_deg: 88, total_height: 86, sideburn_bottom_z: 34, sideburn_top_z: 72, mouth_half_width: 23, mouth_bottom_z: 39, mouth_top_z: 64, beard_length_center: 42, beard_length_cheek: 18, strand_width: 0.60, z_pitch: 1.40, xy_pitch_inner: 2.40, stagger_layers: true, mustache_dense: true, mouth_enabled: true, pre_sweep_mustache: true, strap_holes: true, strap_hole_radius: 2.8, enable_extension: false });
   } else if (name === "santa_deluxe") {
@@ -1923,6 +2332,10 @@ let dragging = false, dragBtn = 0, lastX = 0, lastY = 0;
 
 const PART_MATERIALS = {
   inner_mask:       { spec: 0.24, shine: 34, rim: 0.12, alpha: 1.0 },
+  base_pedestal:    { spec: 0.30, shine: 38, rim: 0.18, alpha: 1.0 },
+  inner_core:       { spec: 0.20, shine: 28, rim: 0.14, alpha: 1.0 },
+  topper_star:      { spec: 0.44, shine: 56, rim: 0.24, alpha: 1.0 },
+  styled_star:      { spec: 0.48, shine: 60, rim: 0.28, alpha: 1.0 },
   strands:          { spec: 0.34, shine: 46, rim: 0.16, alpha: 1.0 },
   styled_strands:      { spec: 0.32, shine: 40, rim: 0.20, alpha: 1.0 },
   ext_spine_preview:   { spec: 0.26, shine: 34, rim: 0.16, alpha: 1.0 },
@@ -2074,8 +2487,6 @@ function initGrid() {
   gridLayers = [
     makeStaticLineLayer(minor, [0.22, 0.24, 0.27, 0.42]),
     makeStaticLineLayer(major, [0.32, 0.34, 0.38, 0.62]),
-    // 180x180mm (Bambu A1 mini) muted sage reference frame
-    makeStaticLineLayer(makePlateOutlineCoords(90, 0.06, 10), [0.35, 0.62, 0.49, 0.78]),
     // 256x256mm (Elegoo CC / CC2) muted slate-blue reference frame
     makeStaticLineLayer(makePlateOutlineCoords(128, 0.06, 12), [0.37, 0.55, 0.74, 0.74]),
     // Subtle X (+X) & Y (+Y) axis markers at origin
@@ -2216,7 +2627,9 @@ function toggleExportModal(show) {
 
 function syncExportModalSummary() {
   const sel = document.getElementById("printerProfile");
-  const printerLabel = sel && sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : "Elegoo CC / CC2 (256mm)";
+  const printerLabel = (sel && sel.options && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex])
+    ? sel.options[sel.selectedIndex].text
+    : "Elegoo CC / CC2 (256mm)";
   const pSum = document.getElementById("exportPrinterSummary");
   if (pSum) pSum.textContent = `目标机型：${printerLabel}`;
   const bSum = document.getElementById("exportBedSummary");
@@ -2224,16 +2637,11 @@ function syncExportModalSummary() {
     const pe = currentStats.print_estimate;
     const sz = currentStats.bbox_mm || [0, 0, 0];
     const maxXY = Math.max(Number(sz[0]) || 0, Number(sz[1]) || 0);
-    const { printer } = getExportOptions();
-    const fitText = (pe && pe.plate_fit) ? String(pe.plate_fit) : (maxXY <= 176 ? "A1 mini (180mm)" : "256mm");
-    if (printer === "a1_mini" && maxXY > 176) {
-      bSum.textContent = `超出 A1 mini（${maxXY.toFixed(1)} mm）`;
-      bSum.style.color = "var(--warn)";
-    } else if (maxXY > 246) {
+    if (maxXY > 246) {
       bSum.textContent = `接近边缘（${maxXY.toFixed(1)} mm）`;
       bSum.style.color = "var(--warn)";
     } else {
-      bSum.textContent = `热床适配 · ${fitText}`;
+      bSum.textContent = "热床适配 · 256mm";
       bSum.style.color = "var(--ok)";
     }
     const mDesc = document.getElementById("exportMainDesc");
@@ -2293,9 +2701,13 @@ async function setViewStage(stage) {
     frameCameraForHead(false);
   }
   const headBtn = document.getElementById("toggleHeadBtn");
-  if (headBtn) headBtn.style.display = (stage === "jig" || !hasHeadPreview) ? "none" : "flex";
+  const showHeadBtn = !(stage === "jig" || !hasHeadPreview);
+  if (headBtn) headBtn.style.display = showHeadBtn ? "flex" : "none";
   const gridBtn = document.getElementById("toggleGridBtn");
-  if (gridBtn) gridBtn.style.display = (stage === "styled") ? "none" : "flex";
+  const showGridBtn = (stage !== "styled");
+  if (gridBtn) gridBtn.style.display = showGridBtn ? "flex" : "none";
+  const auxDock = document.getElementById("auxDockGroup");
+  if (auxDock) auxDock.style.display = (showHeadBtn || showGridBtn) ? "flex" : "none";
   document.getElementById("heatPanel").classList.toggle("show", stage === "styled" && hasStyledPreview);
   document.getElementById("jigPanel").classList.toggle("show", stage === "jig");
   renderLegend();
@@ -2351,11 +2763,15 @@ function renderLegend() {
     if (m.name === "santa_hat_trim") continue; // keep legend compact
     const col = getPartRenderColor(m.name);
     const css = `rgb(${Math.round(col[0]*255)},${Math.round(col[1]*255)},${Math.round(col[2]*255)})`;
-    legend.innerHTML += `<span><i class="dot" style="background:${css}"></i>${PART_LABELS[m.name] || m.name}</span>`;
+    let label = PART_LABELS[m.name] || m.name;
+    if (currentMode === "christmas_tree") {
+      if (m.name === "styled_strands") label = "自然垂坠松枝";
+      else if (m.name === "strands") label = "松针路径";
+    }
+    legend.innerHTML += `<span><i class="dot" style="background:${css}"></i>${label}</span>`;
   }
   if (showBedGrid && viewStage !== "styled") {
     legend.innerHTML += `<span class="plate-group" style="display:inline-flex;align-items:center;gap:8px;padding-left:8px;border-left:1px solid var(--border-strong);">`
-      + `<span class="plate-chip"><i class="plate-line" style="background:#5a9e7d"></i>180mm</span>`
       + `<span class="plate-chip"><i class="plate-line" style="background:#5e8cbd"></i>256mm</span></span>`;
   }
 }
@@ -2366,6 +2782,8 @@ function isPartVisible(name) {
   if (isJigPart) return false;
   if (name === "mannequin_head" || name === "santa_hat_red" || name === "santa_hat_trim" || name === "ear_straps") return showMannequinHead;
   if (name === "sacrificial_wall") return viewStage === "print";
+  if (name === "topper_star") return viewStage !== "styled" && viewStage !== "jig";
+  if (name === "styled_star") return viewStage === "styled";
   if (name === "strands") return viewStage !== "styled" || !hasStyledPreview;
   if (name === "styled_strands") return viewStage === "styled" && hasStyledPreview;
   if (name === "ext_spine_preview") return viewStage !== "jig";
@@ -2375,6 +2793,14 @@ function isPartVisible(name) {
 }
 
 function getPartRenderColor(name) {
+  if (currentMode === "christmas_tree") {
+    const tc = hexToRgb01(treeColorHex);
+    if (name === "base_pedestal") return [0.42, 0.27, 0.14];
+    if (name === "topper_star" || name === "styled_star") return [0.92, 0.72, 0.22];
+    if (name === "inner_core") return [tc[0] * 0.78, tc[1] * 0.78, tc[2] * 0.78];
+    if (name === "strands" || name === "styled_strands") return tc;
+    return PART_COLORS[name] || [0.78, 0.63, 0.34];
+  }
   const bc = hexToRgb01(beardColorHex);
   const isWhite = beardColorHex.toUpperCase() === "#F5F5F7";
   if (name === "styled_strands" || name === "ext_styled_preview") return bc;
@@ -2695,6 +3121,12 @@ function buildExportBaseName() {
     const sw = Number(p.strand_width || 0.6).toFixed(2).replace(/0$/, "");
     return `santa_beard_${jw}mm_w${sw}`;
   }
+  if (currentMode === "christmas_tree") {
+    const st = p.tree_style || "classic";
+    const hh = Math.round(Number(p.tree_height) || 108);
+    const tag = p.led_cavity ? "_led" : (p.hanging_loop ? "_ornament" : "");
+    return `christmas_tree_${st}_${hh}mm${tag}`;
+  }
   if (currentMode === "grass_grid") {
     const gridTag = p.use_gridfinity ? `${p.grid_x || 1}x${p.grid_y || 1}` : "custom";
     const glLen = Math.round(Number(p.grass_length) || 30);
@@ -2738,16 +3170,17 @@ function loadConfigFromHash() {
   if (!parsed || typeof parsed !== "object") return false;
   const mode = parsed.m || parsed.mode;
   const params = parsed.p || parsed.params;
-  if (mode !== "santa_beard") return false;
-  currentMode = "santa_beard";
-  initDefaults("santa_beard");
+  if (mode !== "santa_beard" && mode !== "christmas_tree") return false;
+  currentMode = mode;
+  initDefaults(mode);
   if (params && typeof params === "object") {
     const allowed = new Set();
-    for (const g of SCHEMAS.santa_beard) for (const it of g.items) allowed.add(it.k);
+    for (const g of SCHEMAS[mode]) for (const it of g.items) allowed.add(it.k);
     for (const [k, v] of Object.entries(params)) {
-      if (allowed.has(k)) paramValues.santa_beard[k] = v;
+      if (allowed.has(k)) paramValues[mode][k] = v;
     }
   }
+  syncModeChrome();
   document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
   return true;
 }
@@ -2956,19 +3389,12 @@ function renderPrintEstimateCard(stats, partCount) {
   const box = document.getElementById("printEstimateBox");
   updateExportButtonAndBadge(partCount);
   if (!box) return;
-  const { printer } = getExportOptions();
   const sz = (stats && stats.bbox_mm) ? stats.bbox_mm : [0, 0, 0];
   const maxXY = Math.max(Number(sz[0]) || 0, Number(sz[1]) || 0);
-  const fallbackFit = maxXY <= 176 ? "A1 mini (180mm)" : (maxXY <= 252 ? "256mm" : ">256mm");
   const pe = stats && stats.print_estimate ? stats.print_estimate : null;
-  const fitText = (pe && pe.plate_fit) ? String(pe.plate_fit) : fallbackFit;
-  const fitCls = fitText.includes("180") || fitText.toLowerCase().includes("mini")
-    ? "mini" : (fitText.includes("256") || fitText.toLowerCase().includes("standard") ? "std" : "large");
   let plateWarnHtml = "";
   if (maxXY > 246) {
     plateWarnHtml = `<div class="status-line warn">尺寸接近 256mm 边缘（${maxXY.toFixed(1)} mm），请留意热床禁打区。</div>`;
-  } else if (printer === "a1_mini" && maxXY > 176) {
-    plateWarnHtml = `<div class="status-line warn">超出 A1 mini 180mm 热床（${maxXY.toFixed(1)} mm）。</div>`;
   }
 
   if (pe) {
@@ -2978,17 +3404,11 @@ function renderPrintEstimateCard(stats, partCount) {
       <div class="kv-table">
         <div class="slicer-kv"><span>预计耗材</span><strong>约 ${wt} g</strong></div>
         <div class="slicer-kv"><span>预计时长</span><strong>${dur}</strong></div>
-        <div class="slicer-kv"><span>热床适配</span><strong class="plate-badge ${fitCls}">${fitText}</strong></div>
       </div>
       ${plateWarnHtml}
     `;
   } else {
-    box.innerHTML = `
-      <div class="kv-table">
-        <div class="slicer-kv"><span>热床适配</span><strong class="plate-badge ${fitCls}">${fitText}</strong></div>
-      </div>
-      ${plateWarnHtml}
-    `;
+    box.innerHTML = plateWarnHtml;
   }
 }
 
@@ -3053,12 +3473,24 @@ async function generateNow() {
     // Update HUD visibility for stage switcher & mannequin head
     const hasSac = data.parts.includes("sacrificial_wall");
     const isSanta = currentMode === "santa_beard";
+    const isTree = currentMode === "christmas_tree";
     jigLoadedForToken = null;
     document.getElementById("stageGroup").style.display = (hasSac || hasStyledPreview) ? "flex" : "none";
+    document.getElementById("stg-cut").style.display = isTree ? "none" : "flex";
     document.getElementById("stg-styled").style.display = hasStyledPreview ? "flex" : "none";
     document.getElementById("stg-jig").style.display = isSanta ? "flex" : "none";
+    if (isTree && viewStage === "cut") viewStage = "styled";
     document.getElementById("toggleHeadBtn").style.display = hasHeadPreview ? "flex" : "none";
-    document.getElementById("openGuideBtn").style.display = isSanta ? "inline-block" : "none";
+    const auxDock = document.getElementById("auxDockGroup");
+    if (auxDock) {
+      const gridBtn = document.getElementById("toggleGridBtn");
+      if (gridBtn) gridBtn.style.display = (viewStage === "styled") ? "none" : "flex";
+      const showGridBtn = gridBtn && gridBtn.style.display !== "none";
+      auxDock.style.display = (hasHeadPreview || showGridBtn) ? "flex" : "none";
+    }
+    document.getElementById("openGuideBtn").style.display = (isSanta || isTree) ? "inline-block" : "none";
+    const treeMcRow = document.getElementById("treeMulticolorRow");
+    if (treeMcRow) treeMcRow.classList.toggle("show", isTree);
     const jigRow = document.getElementById("exportJigRow");
     if (jigRow) jigRow.style.display = isSanta ? "flex" : "none";
     const hooksRow = document.getElementById("exportHooksRow");
@@ -3265,6 +3697,7 @@ async function exportFile(fmt) {
   if (runtimeMode === "wasm") {
     setLoadingText(`正在打包导出 .${fmt.toUpperCase()} 文件…`);
     document.getElementById("loadingOverlay").classList.add("show");
+    const activeColorHex = currentMode === "christmas_tree" ? treeColorHex : beardColorHex;
     try {
       const buf = await callPyWorker("export", {
         token: currentToken,
@@ -3272,7 +3705,7 @@ async function exportFile(fmt) {
         name,
         multicolor,
         printer_profile: printer,
-        filament_color: beardColorHex,
+        filament_color: activeColorHex,
       });
       const mime = fmt === "3mf" ? "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" : "application/octet-stream";
       triggerBlobDownload(buf, `${name}.${fmt}`, mime);
@@ -3283,8 +3716,9 @@ async function exportFile(fmt) {
     }
     return;
   }
+  const activeColorHex = currentMode === "christmas_tree" ? treeColorHex : beardColorHex;
   const extra = fmt === "3mf"
-    ? `&multicolor=${multicolor ? "1" : "0"}&printer=${encodeURIComponent(printer)}&color=${encodeURIComponent(beardColorHex)}`
+    ? `&multicolor=${multicolor ? "1" : "0"}&printer=${encodeURIComponent(printer)}&color=${encodeURIComponent(activeColorHex)}`
     : "";
   window.location.href = `/api/export/${fmt}?token=${encodeURIComponent(currentToken)}&name=${encodeURIComponent(name)}${extra}`;
 }
@@ -3381,6 +3815,7 @@ if (sliceDetailsEl) {
 
 // Boot: restore shared #cfg=... recipe if present, otherwise start on Santa Claus Classic Beard
 const restoredFromHash = loadConfigFromHash();
+syncModeChrome();
 updateExportButtonAndBadge(0);
 renderControls();
 generateNow();

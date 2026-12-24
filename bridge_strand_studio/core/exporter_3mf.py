@@ -33,6 +33,9 @@ RELS_XML = """<?xml version="1.0" encoding="UTF-8"?>
 
 PART_DISPLAY_NAMES = {
     "inner_mask": "Inner Mask (面托)",
+    "base_pedestal": "Tree Stand Base (钟形底座)",
+    "inner_core": "Tree Core (树芯)",
+    "topper_star": "Topper Star (顶星)",
     "strands": "Bridge Strands (桥接丝)",
     "sacrificial_wall": "Sacrificial Wall (牺牲墙)",
     "ext_spine": "Extension Spine (加长片底座)",
@@ -297,6 +300,12 @@ def _build_project_settings(
     is_thin = (wg == "arachne") or (str(dtw) == "1") or (float(slicer_profile.get("strand_width", 0.60)) <= 0.45)
     bridge_flow = str(slicer_profile.get("bridge_flow", "0.95" if is_thin else "1"))
     outer_wall_speed = str(slicer_profile.get("outer_wall_speed", 60))
+    fan_max = str(slicer_profile.get("fan_max_speed", "100"))
+    oh_fan = str(slicer_profile.get("overhang_fan_speed", "100"))
+    aux_fan = str(slicer_profile.get("additional_cooling_fan_speed", "30"))
+    retract_len = str(slicer_profile.get("retraction_length", "0.8"))
+    nozzle_temp = str(slicer_profile.get("nozzle_temperature", "215"))
+    nozzle_temp_init = str(slicer_profile.get("nozzle_temperature_initial_layer", "220"))
 
     colors = list(filament_palette) if filament_palette else [default_color]
     n_fil = max(1, len(colors))
@@ -364,14 +373,14 @@ def _build_project_settings(
         "filament_colour": colors,
         "default_filament_colour": colors,
         "filament_multi_colour": colors,
-        "nozzle_temperature": ["215"] * n_fil,
-        "nozzle_temperature_initial_layer": ["220"] * n_fil,
+        "nozzle_temperature": [nozzle_temp] * n_fil,
+        "nozzle_temperature_initial_layer": [nozzle_temp_init] * n_fil,
         "textured_plate_temp": ["60"] * n_fil,
         "textured_plate_temp_initial_layer": ["60"] * n_fil,
-        "fan_max_speed": ["100"] * n_fil,
-        "overhang_fan_speed": ["100"] * n_fil,
-        "additional_cooling_fan_speed": ["30"] * n_fil,
-        "retraction_length": ["0.8"],
+        "fan_max_speed": [fan_max] * n_fil,
+        "overhang_fan_speed": [oh_fan] * n_fil,
+        "additional_cooling_fan_speed": [aux_fan] * n_fil,
+        "retraction_length": [retract_len],
         "z_hop": ["0.4"],
         "wipe": ["0"],
         "different_settings_to_system": [

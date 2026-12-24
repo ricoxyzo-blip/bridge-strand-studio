@@ -17,6 +17,7 @@ const CORE_FILES = [
   "ear_hook.py",
   "santa_beard.py",
   "beard_extension.py",
+  "christmas_tree.py",
   "grass_grid.py",
   "suspended_scene.py",
   "exporter_3mf.py",
@@ -87,6 +88,7 @@ if "/home/pyodide" not in sys.path:
 
 from core.santa_beard import SantaBeardParams, generate_santa_beard
 from core.beard_extension import generate_beard_extension
+from core.christmas_tree import ChristmasTreeParams, generate_christmas_tree, generate_styled_tree_strands
 from core.head_and_styling import generate_styled_santa_strands
 from core.styling_jig import generate_styling_jig_kit
 from core.ear_hook import generate_ear_hook_kit
@@ -128,6 +130,8 @@ def _coerce_dataclass(cls, raw):
 
 PART_3MF_COLORS = {
     "inner_mask": "#E2E8F0",
+    "inner_core": "#2D6A4F",
+    "topper_star": "#EAB308",
     "base": "#15803D",
     "frame": "#2563EB",
     "subject": "#FACC15",
@@ -146,6 +150,12 @@ MODE_PART_3MF_COLORS = {
         "ext_spine": "#E2E8F0",
         "ext_strands": "#FFFFFF",
         "ext_sacrificial_wall": "#F59E0B",
+    },
+    "christmas_tree": {
+        "base_pedestal": "#6B4423",
+        "inner_core": "#2D6A4F",
+        "strands": "#40916C",
+        "topper_star": "#EAB308",
     },
     "grass_grid": {
         "base": "#15803D",
@@ -238,6 +248,9 @@ def api_generate(payload_json):
     if mode == "santa_beard":
         p = _coerce_dataclass(SantaBeardParams, raw_params)
         result = generate_santa_beard(p)
+    elif mode == "christmas_tree":
+        p = _coerce_dataclass(ChristmasTreeParams, raw_params)
+        result = generate_christmas_tree(p)
     elif mode == "grass_grid":
         p = _coerce_dataclass(GrassGridParams, raw_params)
         result = generate_grass_grid(p)
@@ -310,6 +323,17 @@ def api_restyle(token, droop, curl, part="styled_strands"):
     ctx = item.get("styling_ctx") if item else None
     if not ctx:
         raise KeyError("No styling context")
+    if ctx.get("kind") == "christmas_tree":
+        sv, st = generate_styled_tree_strands(
+            strand_meta=ctx["strand_meta"],
+            strand_width=ctx["strand_width"],
+            strand_height=ctx["strand_height"],
+            tree_height=ctx["tree_height"],
+            droop=float(droop),
+            curl=float(curl),
+        )
+        item["preview_parts"]["styled_strands"] = (sv, st)
+        return _pack_mesh_binary(sv, st)
     if part == "ext_styled_preview" and ctx.get("ext_ctx"):
         ectx = ctx["ext_ctx"]
         ev, et = generate_styled_santa_strands(

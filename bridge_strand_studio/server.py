@@ -33,6 +33,7 @@ from core.beard_extension import generate_beard_extension
 from core.head_and_styling import generate_styled_santa_strands
 from core.styling_jig import generate_styling_jig_kit
 from core.ear_hook import generate_ear_hook_kit
+from core.christmas_tree import ChristmasTreeParams, generate_christmas_tree, generate_styled_tree_strands
 from core.grass_grid import GrassGridParams, generate_grass_grid
 from core.suspended_scene import SuspendedSceneParams, generate_suspended_scene
 from core.mesh_utils import mesh_to_stl_bytes, slice_mesh_segments
@@ -84,6 +85,8 @@ def _coerce_dataclass(cls, raw: Dict[str, Any]):
 # AMS multi-part hex colors for Bambu Studio / OrcaSlicer 3MF import
 PART_3MF_COLORS = {
     "inner_mask": "#E2E8F0",
+    "inner_core": "#2D6A4F",
+    "topper_star": "#EAB308",
     "base": "#15803D",
     "frame": "#2563EB",
     "subject": "#FACC15",
@@ -99,6 +102,12 @@ MODE_PART_3MF_COLORS = {
         "inner_mask": "#E2E8F0",
         "strands": "#FFFFFF",
         "sacrificial_wall": "#F59E0B",
+    },
+    "christmas_tree": {
+        "base_pedestal": "#6B4423",
+        "inner_core": "#2D6A4F",
+        "strands": "#40916C",
+        "topper_star": "#EAB308",
     },
     "grass_grid": {
         "base": "#15803D",
@@ -314,6 +323,18 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Styling context unavailable"}, 404)
                 return
             ctx = item["styling_ctx"]
+            if ctx.get("kind") == "christmas_tree":
+                sv, st = generate_styled_tree_strands(
+                    strand_meta=ctx["strand_meta"],
+                    strand_width=ctx["strand_width"],
+                    strand_height=ctx["strand_height"],
+                    tree_height=ctx["tree_height"],
+                    droop=droop,
+                    curl=curl,
+                )
+                item["preview_parts"]["styled_strands"] = (sv, st)
+                self._send_bytes(_pack_mesh_binary(sv, st), "application/octet-stream")
+                return
             if part_req == "ext_styled_preview" and ctx.get("ext_ctx"):
                 ectx = ctx["ext_ctx"]
                 ev, et = generate_styled_santa_strands(
@@ -496,6 +517,9 @@ class StudioHandler(BaseHTTPRequestHandler):
             if mode == "santa_beard":
                 p = _coerce_dataclass(SantaBeardParams, raw_params)
                 res = generate_santa_beard(p)
+            elif mode == "christmas_tree":
+                p = _coerce_dataclass(ChristmasTreeParams, raw_params)
+                res = generate_christmas_tree(p)
             elif mode == "grass_grid":
                 p = _coerce_dataclass(GrassGridParams, raw_params)
                 res = generate_grass_grid(p)

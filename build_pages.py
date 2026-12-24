@@ -18,6 +18,7 @@ CORE_FILES = [
     "ear_hook.py",
     "santa_beard.py",
     "beard_extension.py",
+    "christmas_tree.py",
     "grass_grid.py",
     "suspended_scene.py",
     "exporter_3mf.py",

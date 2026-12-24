@@ -10,6 +10,14 @@ import { EXTRA_ICONS } from "./icons_extra.js?v=21";
 import { qrToVectorPaths } from "./qr_gen.js?v=2";
 import { renderShowcaseCardPng } from "./showcase_export.js?v=15";
 import {
+  initBackend,
+  getBackendMode,
+  apiPresets,
+  apiPostJson,
+  apiPostBinary,
+  apiDownload,
+} from "./backend_client.js?v=4";
+import {
   loadImageToCanvas,
   vectorizeImageData,
   textToVectorPaths,
@@ -233,20 +241,15 @@ function buildPayloadSpec() {
 }
 
 /* ---- Server Text / Vector / QR Builders ---- */
-async function fetchCrispText(text, fontId, mode, wMm = 18.0, hMm = 0.0, spacing = 0.0) {
+async function fetchCrispText(text, fontId, mode, wMm = 18.0, hMm = 0.0, spacing = 0.0, allowWasmLazy = true) {
   const txt = String(text || "").trim();
   if (!txt) return [];
-  try {
-    const res = await fetch("/api/text", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: txt, font_id: fontId, mode, target_width_mm: wMm, target_height_mm: hMm, letter_spacing: spacing }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.paths) && data.paths.length) return data.paths;
-    }
-  } catch {}
+  if (getBackendMode() === "server" || allowWasmLazy) {
+    try {
+      const data = await apiPostJson("text", { text: txt, font_id: fontId, mode, target_width_mm: wMm, target_height_mm: hMm, letter_spacing: spacing });
+      if (Array.isArray(data?.paths) && data.paths.length) return data.paths;
+    } catch {}
+  }
   return textToVectorPaths(txt, { bold: true, curved: mode !== "straight", arcSide: mode === "bot_arc" ? "bottom" : "top", targetSizeMm: wMm });
 }
 
@@ -280,7 +283,7 @@ async function addTextItem(faceKey, text, mode, opts = {}) {
   const isArc = mode === "top_arc" || mode === "bot_arc" || mode === "ring";
   const wMm = opts.wMm || (isArc ? 19.0 : 18.0);
   const hMm = opts.hMm || (isArc ? 0.0 : 7.0);
-  const paths = await fetchCrispText(txt, fontId, mode, wMm, hMm, opts.letterSpacing || 0);
+  const paths = await fetchCrispText(txt, fontId, mode, wMm, hMm, opts.letterSpacing || 0, opts.allowWasmLazy !== false);
   if (!paths.length) return null;
   const pal = state.spec.palette;
   const slot = opts.slot !== undefined ? opts.slot : highContrastSlot(state.spec.slot_map.base ?? 0, pal);
@@ -900,13 +903,7 @@ async function regenerateModel() {
   const seq = ++state.genSeq;
   $("#pipSpinner").classList.remove("hidden");
   try {
-    const res = await fetch("/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildPayloadSpec()),
-    });
-    if (!res.ok) throw new Error("生成失败，请稍后重试");
-    const buf = await res.arrayBuffer();
+    const buf = await apiPostBinary("generate", buildPayloadSpec());
     if (seq !== state.genSeq) return;
     const dv = new DataView(buf);
     const jsonLen = dv.getUint32(0, true);
@@ -1261,7 +1258,7 @@ async function applyTemplate(tplId) {
   state.faces.front = { items: [], selectedId: null };
   state.faces.back = { items: [], selectedId: null };
   if (t.icon) state.faces.front.items.push(makeIconItem(t.icon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
-  if (t.text) await addTextItem("front", t.text, "straight", { fontId: "narrow" });
+  if (t.text) await addTextItem("front", t.text, "straight", { fontId: "narrow", allowWasmLazy: false });
   if (state.faces.front.items.length > 1) autoArrangeFace("front");
   if (t.backQr) addQrItem("back", "https://elegoo.com", "square");
   else if (t.icon) state.faces.back.items.push(makeIconItem(t.icon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
@@ -1347,9 +1344,7 @@ async function handleFileDrop(file) {
     try {
       const ab = await file.arrayBuffer();
       const b64 = btoa(String.fromCharCode(...new Uint8Array(ab)));
-      const res = await fetch("/api/extract-3mf-recipe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data_b64: b64 }) });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "此 3MF 不含可编辑数据");
+      const data = await apiPostJson("extract-3mf-recipe", { data_b64: b64 });
       state.spec = { ...state.presets.default_spec, ...data.recipe.spec };
       state.faces = data.recipe.faces;
       pushHistory(); syncAllUI(); scheduleRegenerate(40); toast("已还原 3MF 设计");
@@ -1387,8 +1382,7 @@ async function previewMixedPlate() {
   $("#toggleBedBtn").classList.add("active");
   $("#pipSpinner").classList.remove("hidden");
   try {
-    const res = await fetch("/api/generate-plate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chips: state.plateQueue, printer_profile: state.spec.printer_profile }) });
-    const buf = await res.arrayBuffer();
+    const buf = await apiPostBinary("generate-plate", { chips: state.plateQueue, printer_profile: state.spec.printer_profile });
     const dv = new DataView(buf);
     const jsonLen = dv.getUint32(0, true);
     const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, jsonLen)));
@@ -1451,10 +1445,7 @@ async function download3MF() {
       thumbnail_png_b64: captureThumbnailPngB64(),
       recipe_json: { app: "chip_studio", spec: state.spec, faces: state.faces },
     };
-    const res = await fetch("/api/export/3mf", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-    if (!res.ok) throw new Error("导出失败");
-    const blob = await res.blob();
-    const fname = ((res.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/) || [])[1] || "chip.3mf";
+    const { blob, filename: fname } = await apiDownload("export/3mf", payload, "chip.3mf");
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = fname; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     // Open Post-Export Completion Modal
@@ -1466,9 +1457,8 @@ async function download3MF() {
 
 async function downloadSTL() {
   toast("正在生成 STL...");
-  const res = await fetch("/api/export/stl", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildPayloadSpec()) });
-  const blob = await res.blob();
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `chip_${state.spec.diameter_mm}mm.stl`; a.click();
+  const { blob, filename } = await apiDownload("export/stl", buildPayloadSpec(), `chip_${state.spec.diameter_mm}mm.stl`);
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
 
@@ -1664,17 +1654,19 @@ function bindEvents() {
   $("#btnClearPlateQueue").onclick = () => { state.plateQueue = []; renderStep4UI(); toast("已清空混排"); };
   $("#btnPreviewMixedPlate").onclick = previewMixedPlate;
   $("#btnExportMixedPlate3MF").onclick = async () => {
-    const res = await fetch("/api/export/plate-3mf", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chips: state.plateQueue, printer_profile: state.spec.printer_profile }) });
-    const blob = await res.blob();
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `chip_mix_${state.plateQueue.length}pcs.3mf`; a.click();
+    const { blob, filename } = await apiDownload("export/plate-3mf", { chips: state.plateQueue, printer_profile: state.spec.printer_profile, thumbnail_png_b64: captureThumbnailPngB64() }, `chip_mix_${state.plateQueue.length}pcs.3mf`);
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     toast("已导出混排 .3MF");
   };
   $("#btnOptimizeAll").onclick = async () => {
     for (const fk of ["front", "back"]) {
       for (const it of getFace(fk).items) {
         if (it.type === "image" || it.type === "icon") {
-          const res = await fetch("/api/autofix", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ face: fk, fix_type: "smart_item", layers: it.layersRaw, spec: buildPayloadSpec() }) });
-          if (res.ok) { const d = await res.json(); if (d.layers?.length) it.layersRaw = d.layers.map((lr, i) => ({ slot: lr.slot, label: it.layersRaw[i]?.label || `层${i + 1}`, paths: lr.paths })); }
+          try {
+            const d = await apiPostJson("autofix", { face: fk, fix_type: "smart_item", layers: it.layersRaw, spec: buildPayloadSpec() });
+            if (d?.layers?.length) it.layersRaw = d.layers.map((lr, i) => ({ slot: lr.slot, label: it.layersRaw[i]?.label || `层${i + 1}`, paths: lr.paths }));
+          } catch {}
         }
       }
     }
@@ -1727,8 +1719,21 @@ function bindEvents() {
 }
 
 async function init() {
-  const res = await fetch("/api/presets");
-  state.presets = await res.json();
+  const pill = $("#wasmStatusPill");
+  const setStatus = (msg, pct) => {
+    if (!pill) return;
+    if (pct >= 100) {
+      pill.classList.add("hidden");
+      return;
+    }
+    pill.textContent = pct ? `${msg} ${pct}%` : msg;
+    pill.classList.remove("hidden");
+  };
+
+  const mode = await initBackend(setStatus);
+  if (mode === "wasm") setStatus("加载在线 3D 引擎...", 10);
+
+  state.presets = await apiPresets();
   state.spec = structuredClone(state.presets.default_spec);
   bindEvents();
   bind2DInteractions();

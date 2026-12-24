@@ -18,7 +18,9 @@ description: >-
   {"verts": v, "tris": t, "parts": {...}, "preview_parts": {...}, "stats": {...}}
   ```
 - **前后端二进制传输**：`<uint32 tri_count>` + 连续 `float32` 数组 `(px, py, pz, nx, ny, nz)`，零 JSON 膨胀；有机参考体开启 `smooth=True` 顶点平均法线。
-- **双模运行**：本地 `server.py`（`/api/health` 探测成功 → `"server"`）与静态 GitHub Pages（Pyodide WASM → `"wasm"`）共用**完全相同的接口契约**。
+- **双模运行**：本地 `server.py`（`/api/health` 探测成功 → `"server"`）与静态 GitHub Pages（Pyodide **`v0.29.3`** WASM → `"wasm"`）共用**完全相同的接口契约**。
+  - **Pyodide Shapely 踩坑（血泪）**：`v0.27.5` 的共享包 `geos-3.12.1.zip` 遇到 `0.00018 mm²` 擦边微缝或 `set_precision(..., mode="valid_output")` 会直接抛不可捕获的 C++ `TopologyException` 导致整个 WASM 引擎崩溃；**一律使用 `Pyodide v0.29.3`（内置静态链接 `shapely 2.0.7`）+ OverlayNG `grid_size=0.005`（`union_all`/`difference`/`intersection`）+ 入参 `_clean_ring_pts` 去折返尖刺**。
+  - 静态部署时字体 `@font-face` 一律用相对路径 `./fonts/...`（禁止 `/fonts/...`），重型文字渲染库（如 `matplotlib` + CJK 字体）按需懒加载。
 - **3D 预览引擎**：直接用 `generator_kit/web/webgl_viewer_core.js` 或升级版 `chip_studio/web/webgl_viewer_core.js`（原生 WebGL2、软接触 AO 阴影、哑光/丝绸光照、底部补光、`clipZ` 剖切、非剖切态 `gl.CULL_FACE`），无需引入 Three.js。
 - **静态构建**：若有 `docs/`（如 `bridge_strand_studio`），每次修改 `core/` 或 `web/` 后必须运行 `build_pages.py` 重新打包，**禁止手改 `docs/`**。
 

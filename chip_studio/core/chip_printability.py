@@ -26,6 +26,8 @@ from core.chip_generator import (
     layers_to_shapely,
     _iter_polys,
     _safe_poly,
+    _safe_union,
+    _safe_diff,
 )
 from core.chip_presets import DEFAULT_PALETTE, default_chip_spec
 
@@ -75,7 +77,7 @@ def _check_thin_features(geom, radius_probe: float) -> Tuple[bool, List[Tuple[fl
         pts = [(p.representative_point().x, p.representative_point().y) for p in _iter_polys(geom)[:4]]
         return True, pts
     rebuilt = _safe_poly(eroded.buffer(radius_probe * 1.06))
-    removed = _safe_poly(geom.difference(rebuilt)) if rebuilt is not None else geom
+    removed = _safe_poly(_safe_diff(geom, rebuilt)) if rebuilt is not None else geom
     if removed is None:
         return False, []
 
@@ -95,13 +97,13 @@ def _check_narrow_gaps(geoms: List[Polygon | MultiPolygon], gap_probe: float) ->
     """Detect narrow gaps between same-face strokes via morphological closing."""
     if not geoms:
         return False, []
-    merged = _safe_poly(unary_union(geoms))
+    merged = _safe_poly(_safe_union(geoms))
     if merged is None:
         return False, []
     closed = _safe_poly(merged.buffer(gap_probe).buffer(-gap_probe))
     if closed is None:
         return False, []
-    bridged = _safe_poly(closed.difference(merged))
+    bridged = _safe_poly(_safe_diff(closed, merged))
     if bridged is None:
         return False, []
     gap_polys = [p for p in _iter_polys(bridged) if p.area >= 0.08]
@@ -142,7 +144,7 @@ def _check_single_face(
         }
 
     all_geoms = [g for _, g in parsed]
-    all_union = _safe_poly(unary_union(all_geoms))
+    all_union = _safe_poly(_safe_union(all_geoms))
     is_qr = bool(meta and meta.get("kind") == "qr")
 
     # 1. Tiny islands (plain user-friendly wording)
@@ -276,9 +278,9 @@ def _check_single_face(
     # 4. Margin safety
     safe_zone = Point(0.0, 0.0).buffer(safe_r, resolution=48)
     if hole_poly is not None:
-        safe_zone = _safe_poly(safe_zone.difference(hole_poly.buffer(0.8)))
+        safe_zone = _safe_poly(_safe_diff(safe_zone, hole_poly.buffer(0.8)))
     if all_union is not None:
-        overflow = _safe_poly(all_union.difference(safe_zone))
+        overflow = _safe_poly(_safe_diff(all_union, safe_zone))
         if overflow is not None and overflow.area > 0.25:
             pts = [(float(p.representative_point().x), float(p.representative_point().y)) for p in _iter_polys(overflow)[:4]]
             checks.append({
@@ -440,14 +442,14 @@ def _selective_thicken(geom, probe_r: float, grow_delta: float, max_grow_area_ra
     rebuilt = _safe_poly(eroded.buffer(probe_r * 1.04))
     if rebuilt is None:
         return geom
-    thin_only = _safe_poly(geom.difference(rebuilt))
+    thin_only = _safe_poly(_safe_diff(geom, rebuilt))
     if thin_only is None:
         return geom
     # Only reinforce meaningful thin slivers, leave thick bodies untouched!
     reinforced = _safe_poly(thin_only.buffer(grow_delta, join_style="round", resolution=10))
     if reinforced is None:
         return geom
-    merged = _safe_poly(unary_union([geom, reinforced]).simplify(0.02, preserve_topology=True))
+    merged = _safe_poly(_safe_union([geom, reinforced]).simplify(0.02, preserve_topology=True))
     if merged is None:
         return geom
     # Guard against runaway ballooning

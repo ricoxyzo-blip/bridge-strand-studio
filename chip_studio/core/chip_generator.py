@@ -34,15 +34,84 @@ from core.mesh_utils import snap_to_layer, estimate_print_metrics
 from core.chip_presets import DEFAULT_PALETTE, default_chip_spec
 
 
+_GEOS_GRID = 0.005  # 0.005 mm (5um) snap-rounding (OverlayNG) kills grazing slivers & Pyodide TopologyException
+
+
+def _clean_ring_pts(pts, tol: float = 1e-3) -> List[Tuple[float, float]]:
+    """Snap coordinates to tol, strip consecutive duplicates and zero-area A->B->A spikes."""
+    if not pts:
+        return []
+    inv = 1.0 / tol
+    snapped: List[Tuple[float, float]] = []
+    for p in pts:
+        x = round(float(p[0]) * inv) / inv
+        y = round(float(p[1]) * inv) / inv
+        if not snapped or (x != snapped[-1][0] or y != snapped[-1][1]):
+            snapped.append((x, y))
+    if len(snapped) >= 2 and snapped[0] == snapped[-1]:
+        snapped.pop()
+    # Iteratively drop exact A->B->A hairpin backtrack vertices
+    changed = True
+    while changed and len(snapped) >= 3:
+        changed = False
+        out: List[Tuple[float, float]] = []
+        n = len(snapped)
+        for i in range(n):
+            prev_p = snapped[(i - 1) % n]
+            next_p = snapped[(i + 1) % n]
+            if prev_p == next_p:
+                changed = True
+                continue
+            out.append(snapped[i])
+        snapped = out
+    return snapped
+
+
+def _safe_union(geoms) -> Optional[Polygon | MultiPolygon]:
+    items = [g for g in geoms if g is not None and not g.is_empty]
+    if not items:
+        return None
+    if len(items) == 1:
+        return items[0]
+    try:
+        res = shapely.union_all(items, grid_size=_GEOS_GRID)
+    except Exception:
+        res = unary_union(items)
+    return None if (res is None or res.is_empty) else res
+
+
+def _safe_diff(a, b):
+    if a is None or a.is_empty:
+        return None
+    if b is None or b.is_empty:
+        return a
+    try:
+        return shapely.difference(a, b, grid_size=_GEOS_GRID)
+    except Exception:
+        return a.difference(b)
+
+
+def _safe_inter(a, b):
+    if a is None or a.is_empty or b is None or b.is_empty:
+        return None
+    try:
+        return shapely.intersection(a, b, grid_size=_GEOS_GRID)
+    except Exception:
+        return a.intersection(b)
+
+
 def _safe_poly(geom) -> Optional[Polygon | MultiPolygon]:
-    """Repair geometry into clean polygonal form (dropping lines/points)."""
+    """Repair geometry into clean polygonal form (dropping lines/points) cleanly for CPython + Pyodide."""
     if geom is None or geom.is_empty:
         return None
     if not geom.is_valid:
         try:
             geom = make_valid(geom)
         except Exception:
-            geom = geom.buffer(0)
+            try:
+                geom = geom.buffer(0)
+            except Exception:
+                return None
     polys: List[Polygon] = []
 
     def _collect(g):
@@ -61,8 +130,8 @@ def _safe_poly(geom) -> Optional[Polygon | MultiPolygon]:
         return None
     if len(polys) == 1:
         return polys[0]
-    res = unary_union(polys)
-    if res.is_empty:
+    res = _safe_union(polys)
+    if res is None or res.is_empty:
         return None
     return res
 
@@ -493,10 +562,14 @@ def layers_to_shapely(layers: List[Dict[str, Any]]) -> List[Tuple[int, Polygon |
         paths = layer.get("paths") or []
         polys: List[Polygon] = []
         for p in paths:
-            outer = p.get("outer") or []
+            outer = _clean_ring_pts(p.get("outer") or [], tol=_GEOS_GRID)
             if len(outer) < 3:
                 continue
-            holes = [h for h in (p.get("holes") or []) if len(h) >= 3]
+            holes = []
+            for h_raw in (p.get("holes") or []):
+                hc = _clean_ring_pts(h_raw, tol=_GEOS_GRID)
+                if len(hc) >= 3:
+                    holes.append(hc)
             try:
                 poly = Polygon(outer, holes)
                 fixed = _safe_poly(poly)
@@ -505,7 +578,7 @@ def layers_to_shapely(layers: List[Dict[str, Any]]) -> List[Tuple[int, Polygon |
             except Exception:
                 continue
         if polys:
-            merged = _safe_poly(unary_union(polys))
+            merged = _safe_poly(_safe_union(polys))
             if merged is not None:
                 out.append((slot, merged))
     return out
@@ -665,27 +738,27 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
             si = _clamp_slot(slot_idx)
             # Back face viewed from below needs X-mirroring so text/QR reads right when flipped
             g = affinity.scale(geom, xfact=-1.0, yfact=1.0, origin=(0.0, 0.0)) if mirror_x else geom
-            g = _safe_poly(g.intersection(g_bound))
+            g = _safe_poly(_safe_inter(g, g_bound))
             if g is None:
                 continue
             if placed is not None:
-                g = _safe_poly(g.difference(placed))
+                g = _safe_poly(_safe_diff(g, placed))
             if g is None:
                 continue
             slot_geoms.setdefault(si, []).extend(_iter_polys(g))
-            placed = _safe_poly(unary_union([placed, g])) if placed is not None else g
+            placed = _safe_poly(_safe_union([placed, g])) if placed is not None else g
 
         # Unify per slot
         final_graphics: Dict[int, Polygon | MultiPolygon] = {}
         for si, plist in slot_geoms.items():
-            u = _safe_poly(unary_union(plist))
+            u = _safe_poly(_safe_union(plist))
             if u is not None:
                 final_graphics[si] = u
 
         # Base fill inside center (everything not taken by graphics)
         bg = center_domain
         if placed is not None:
-            bg = _safe_poly(bg.difference(placed))
+            bg = _safe_poly(_safe_diff(bg, placed))
         return final_graphics, bg, placed
 
     front_graphics, front_bg, front_union = _compose_face(cfg.get("front_layers") or [], mirror_x=False)

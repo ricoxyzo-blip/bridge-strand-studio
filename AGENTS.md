@@ -6,6 +6,13 @@
 
 - **UI 设计系统**：[.agents/skills/makerlab-ui-system/SKILL.md](./.agents/skills/makerlab-ui-system/SKILL.md)
 - **工程复用与避坑手册**：[.agents/skills/parametric-3d-generator-kit/SKILL.md](./.agents/skills/parametric-3d-generator-kit/SKILL.md)（并直接复用 [`generator_kit/`](./generator_kit/README.md) 中的底层模块与模板，避免重复造轮子）
+- **团队选型、复盘与实操分享手册**：[guides/generator_guide.md](./guides/generator_guide.md)（配套 10 页提纲：[guides/generator_sharing_ppt_outline.md](./guides/generator_sharing_ppt_outline.md)）
+
+### 立项前第 0 步（先判路子 + 先拆标杆与开源轮子）
+
+动手前先判断需求该走哪条路（**人工建模固定 `.3MF` / 轻参数化 OpenSCAD·Fusion / 独立网页生成器 / AI + 固定底座**），能用大中小 3 个静态 `.3MF` 或半天轻参数化解决的，不强做网页生成器。确需做生成器时：
+- 先拆 2–3 个高打印量标杆（重点看评论区翻车点），再按自家机器与场景修改重写；
+- 优先复用成熟开源轮子（`Manifold`、`Clipper2`、`vtracer`、`jsQR`、`opentype.js`、`BOSL2`），避免无 3D 刻字的项目往 `docs/` 打包十几 MB 中文字体，Pyodide 统一锁死 `v0.29.3`。
 
 ### 开工前一次对齐清单（避免重复讨论）
 

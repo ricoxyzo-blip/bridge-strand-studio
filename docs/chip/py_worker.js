@@ -9,6 +9,7 @@ const PYODIDE_CDNS = [
   "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/",
 ];
 
+const CORE_CACHE_VER = "6";
 const CORE_FILES = [
   "__init__.py",
   "mesh_utils.py",
@@ -89,7 +90,7 @@ async function initEngine() {
 
     let done = 0;
     await Promise.all(CORE_FILES.map(async (fname) => {
-      const resp = await fetch(BASE_URL + "core/" + fname, { cache: "no-cache" });
+      const resp = await fetch(`${BASE_URL}core/${fname}?v=${CORE_CACHE_VER}`, { cache: "no-cache" });
       if (!resp.ok) throw new Error(`Failed to fetch core/${fname} (${resp.status})`);
       py.FS.writeFile("/home/pyodide/core/" + fname, await resp.text());
       done += 1;
@@ -295,6 +296,9 @@ def wasm_export_stl(body_json):
     reportProgress("在线引擎就绪", 100);
     return py;
   })();
+  initPromise.catch(() => {
+    initPromise = null;
+  });
   return initPromise;
 }
 
@@ -303,7 +307,7 @@ async function ensureTextEngine(py, fontId, text) {
     textEnginePromise = (async () => {
       reportProgress("按需加载矢量字体引擎...", 65);
       await py.loadPackage(["matplotlib"]);
-      const resp = await fetch(BASE_URL + "core/chip_text.py", { cache: "no-cache" });
+      const resp = await fetch(`${BASE_URL}core/chip_text.py?v=${CORE_CACHE_VER}`, { cache: "no-cache" });
       if (!resp.ok) throw new Error("Failed to load core/chip_text.py");
       py.FS.writeFile("/home/pyodide/core/chip_text.py", await resp.text());
       await py.runPythonAsync(`

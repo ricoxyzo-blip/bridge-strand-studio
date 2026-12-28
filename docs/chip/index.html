@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>筹码工坊 · 多色桌游筹码与纪念币生成器</title>
   <link rel="icon" type="image/png" href="./logos/favicon.png?v=1" />
-  <link rel="stylesheet" href="./styles.css?v=24" />
+  <link rel="stylesheet" href="./styles.css?v=27" />
 </head>
 <body>
   <!-- Full-page drag & drop hint overlay -->
@@ -77,6 +77,8 @@
 
       <!-- Floating inline toolbar beside selected element -->
       <div class="inline-elem-bar hidden" id="inlineElemBar">
+        <div class="mini-bar-colors" id="ibColorDots" title="点击切换图案颜色"></div>
+        <span class="mini-bar-sep" id="ibColorSep"></span>
         <button class="mini-bar-pill" id="ibWarp" type="button" title="切换环绕排布：横排 / 上弧 / 下弧 / 一圈">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 11.5a6.5 6.5 0 0 1 11 0"/></svg>
           <span id="ibWarpLabel">横排</span>
@@ -162,11 +164,11 @@
           <div class="seg-2" id="rimModeGrid">
             <button class="mode-card active" data-rmode="eco" type="button">
               <strong>整圈实心芯</strong>
-              <span id="ecoSwapHint">Ø40mm 一体防碎 · 推荐</span>
+              <span id="ecoSwapHint">一体防碎 · 推荐</span>
             </button>
             <button class="mode-card" data-rmode="full" type="button">
               <strong>燕尾贯穿芯</strong>
-              <span id="fullSwapHint">侧面双色贯穿 · 燕尾锁</span>
+              <span id="fullSwapHint">双色贯穿 · 燕尾锁</span>
             </button>
           </div>
         </div>
@@ -536,6 +538,6 @@
 
   <div class="toast hidden" id="toastBox"></div>
 
-  <script type="module" src="./app.js?v=35"></script>
+  <script type="module" src="./app.js?v=38"></script>
 </body>
 </html>

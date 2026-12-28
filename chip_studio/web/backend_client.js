@@ -106,9 +106,25 @@ export const STATIC_PRESETS_FALLBACK = {
   },
 };
 
+function resetWorker() {
+  if (worker) {
+    try { worker.terminate(); } catch (_) {}
+    worker = null;
+  }
+  for (const job of pending.values()) {
+    job.reject(new Error("在线引擎已重启，请重试"));
+  }
+  pending.clear();
+}
+
+function isFatalPyodideError(msg) {
+  const s = String(msg || "");
+  return s.includes("fatally failed") || s.includes("TopologyException") || s.includes("table index is out of bounds") || s.includes("memory access out of bounds");
+}
+
 function ensureWorker() {
   if (worker) return worker;
-  worker = new Worker("./py_worker.js?v=4");
+  worker = new Worker("./py_worker.js?v=6");
   worker.onmessage = (ev) => {
     const msg = ev.data || {};
     if (msg.type === "progress") {
@@ -118,12 +134,20 @@ function ensureWorker() {
     const job = pending.get(msg.id);
     if (!job) return;
     pending.delete(msg.id);
-    if (msg.ok) job.resolve(msg);
-    else job.reject(new Error(msg.error || "WASM 调用失败"));
+    if (msg.ok) {
+      job.resolve(msg);
+    } else {
+      const errMsg = msg.error || "WASM 调用失败";
+      if (isFatalPyodideError(errMsg)) {
+        resetWorker();
+      }
+      job.reject(new Error(errMsg));
+    }
   };
   worker.onerror = (err) => {
     console.error("py_worker error:", err);
-    if (progressCb) progressCb("在线引擎启动异常", null);
+    if (progressCb) progressCb("在线引擎异常，正在自动恢复", null);
+    resetWorker();
   };
   return worker;
 }

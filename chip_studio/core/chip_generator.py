@@ -365,7 +365,8 @@ def build_chip_outline(
         # Smooth neck bridging disc and lug so no weak notch occurs
         neck_w = lug_outer_r * 1.92
         neck = box(-neck_w * 0.5, radius - 3.0, neck_w * 0.5, hy)
-        outer = _safe_poly(unary_union([disc, lug_circle, neck]).buffer(0.6).buffer(-0.6))
+        outer_raw = _safe_union([disc, lug_circle, neck])
+        outer = _safe_poly(outer_raw.buffer(0.6).buffer(-0.6)) if outer_raw is not None else _safe_poly(disc)
         hole_poly = Point(0.0, hy).buffer(hole_r, resolution=28)
         extra_y = (hy + lug_outer_r) - radius
         return outer, _safe_poly(hole_poly), (0.0, hy), max(0.0, extra_y)
@@ -392,7 +393,7 @@ def build_rim_patterns(
     r_inner = max(8.0, radius - max(2.2, min(8.0, rim_width)))
     disc_outer = Point(0.0, 0.0).buffer(radius + 0.5, resolution=seg_res)
     disc_inner = Point(0.0, 0.0).buffer(r_inner, resolution=seg_res)
-    rim_ring = _safe_poly(outer_poly.difference(disc_inner))
+    rim_ring = _safe_poly(_safe_diff(outer_poly, disc_inner))
 
     count = max(4, min(24, int(rim_count or 6)))
     accents: List[Polygon] = []
@@ -483,9 +484,9 @@ def build_rim_patterns(
     # "smooth" leaves accents empty -> pure clean single-color ring
 
     if accents:
-        raw_b = _safe_poly(unary_union(accents))
-        rim_b = _safe_poly(raw_b.intersection(rim_ring)) if raw_b is not None else None
-        rim_a = _safe_poly(rim_ring.difference(raw_b)) if raw_b is not None else rim_ring
+        raw_b = _safe_poly(_safe_union(accents))
+        rim_b = _safe_poly(_safe_inter(raw_b, rim_ring)) if raw_b is not None else None
+        rim_a = _safe_poly(_safe_diff(rim_ring, raw_b)) if raw_b is not None else rim_ring
     else:
         rim_b = None
         rim_a = rim_ring
@@ -557,7 +558,7 @@ def build_inner_ring_pattern(
                 if hole_poly is not None and sec.intersects(hole_poly.buffer(2.4)):
                     continue
                 geoms.append(sec)
-        ring_geom = _safe_poly(unary_union(geoms)) if geoms else None
+        ring_geom = _safe_poly(_safe_union(geoms)) if geoms else None
         return ring_geom, safe_r
 
     if ring_style == "dashes":
@@ -582,7 +583,9 @@ def build_inner_ring_pattern(
     elif ring_style == "solid":
         outer = Point(0.0, 0.0).buffer(r_out, resolution=48)
         inner = Point(0.0, 0.0).buffer(r_in + band_w * 0.22, resolution=48)
-        geoms.append(outer.difference(inner))
+        solid_ring = _safe_diff(outer, inner)
+        if solid_ring is not None:
+            geoms.append(solid_ring)
 
     # Keep inner dashes completely clear of rim_b accent blocks & keyring hole (drop WHOLE dash if touching hole!)
     if hole_poly is not None:
@@ -591,7 +594,7 @@ def build_inner_ring_pattern(
     if rim_b is not None:
         rb_keepout = rim_b.buffer(0.45)
         geoms = [g for g in geoms if not g.intersects(rb_keepout)]
-    ring_geom = _safe_poly(unary_union(geoms)) if geoms else None
+    ring_geom = _safe_poly(_safe_union(geoms)) if geoms else None
     return ring_geom, safe_r
 
 
@@ -738,7 +741,7 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
 
     # 1. Outer silhouette & hole
     outer_poly, hole_poly, hole_center, extra_top_y = build_chip_outline(radius, hole_style, hole_d)
-    body_2d = _safe_poly(outer_poly.difference(hole_poly)) if hole_poly is not None else outer_poly
+    body_2d = _safe_poly(_safe_diff(outer_poly, hole_poly)) if hole_poly is not None else outer_poly
 
     # 2. Rim + inner decorative ring
     # Shift rim accents by half a sector when inner_hole is active so 12 o'clock sits cleanly in solid rim_a!
@@ -761,15 +764,15 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
             if groove_d >= 0.05 and (hole_center[1] - hole_d * 0.5) >= r_inner_rim + 0.15:
                 rim_keep = Point(0.0, 0.0).buffer(r_inner_rim + groove_hw, resolution=64)
                 collar = _safe_poly(_safe_diff(collar, rim_keep)) or collar
-            hole_boss = _safe_poly(collar.intersection(outer_poly).difference(hole_poly))
+            hole_boss = _safe_poly(_safe_diff(_safe_inter(collar, outer_poly), hole_poly))
             if rim_b is not None:
-                recovered = _safe_poly(rim_b.intersection(collar))
+                recovered = _safe_poly(_safe_inter(rim_b, collar))
                 if recovered is not None:
-                    rim_a = _safe_poly(unary_union([rim_a, recovered])) if rim_a is not None else recovered
-                rim_b = _safe_poly(rim_b.difference(collar))
+                    rim_a = _safe_poly(_safe_union([rim_a, recovered])) if rim_a is not None else recovered
+                rim_b = _safe_poly(_safe_diff(rim_b, collar))
             hole_reinforced = True
-        rim_a = _safe_poly(rim_a.difference(hole_poly)) if rim_a is not None else None
-        rim_b = _safe_poly(rim_b.difference(hole_poly)) if rim_b is not None else None
+        rim_a = _safe_poly(_safe_diff(rim_a, hole_poly)) if rim_a is not None else None
+        rim_b = _safe_poly(_safe_diff(rim_b, hole_poly)) if rim_b is not None else None
 
     inner_ring, safe_r = build_inner_ring_pattern(
         r_inner_rim,
@@ -791,10 +794,10 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
     center_domain = _safe_poly(Point(0.0, 0.0).buffer(r_inner_rim, resolution=48))
     if hole_boss is not None:
         # Carve hole boss out of center_domain so the entire keyring eyelet wall is 100% solid rim_a!
-        center_domain = _safe_poly(center_domain.difference(hole_boss))
-        rim_a_face = _safe_poly(unary_union([g for g in (rim_a_face, _safe_poly(hole_boss.difference(rim_b)) if rim_b else hole_boss) if g is not None]))
+        center_domain = _safe_poly(_safe_diff(center_domain, hole_boss))
+        rim_a_face = _safe_poly(_safe_union([g for g in (rim_a_face, _safe_poly(_safe_diff(hole_boss, rim_b)) if rim_b else hole_boss) if g is not None]))
     if hole_poly is not None:
-        center_domain = _safe_poly(center_domain.difference(hole_poly))
+        center_domain = _safe_poly(_safe_diff(center_domain, hole_poly))
 
     # Helper to resolve one face's mutually exclusive color polygons
     def _compose_face(raw_layers: List[Dict[str, Any]], mirror_x: bool = False):
@@ -802,7 +805,7 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
         # Keep graphics inside center safe area (minus hole)
         g_bound = Point(0.0, 0.0).buffer(safe_r + 0.65, resolution=48)
         if hole_poly is not None:
-            g_bound = _safe_poly(g_bound.difference(hole_poly.buffer(0.45)))
+            g_bound = _safe_poly(_safe_diff(g_bound, hole_poly.buffer(0.45)))
 
         slot_geoms: Dict[int, List[Polygon]] = {}
         placed = None
@@ -1078,12 +1081,12 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
         core_outer_r = max(r_inner_rim + 1.0, radius - 0.90)
         core_base_disc = _safe_poly(Point(0.0, 0.0).buffer(core_outer_r, resolution=48))
         if hole_poly is not None:
-            core_base_disc = _safe_poly(core_base_disc.difference(hole_poly))
+            core_base_disc = _safe_poly(_safe_diff(core_base_disc, hole_poly))
         if hole_boss is not None:
-            core_base_disc = _safe_poly(core_base_disc.difference(hole_boss))
-        rim_skin_zone = _safe_poly(body_2d.difference(core_base_disc))
+            core_base_disc = _safe_poly(_safe_diff(core_base_disc, hole_boss))
+        rim_skin_zone = _safe_poly(_safe_diff(body_2d, core_base_disc))
         # Outer visible stripe skin on [radius-0.90, radius]
-        rim_b_skin = _safe_poly(rim_skin_zone.intersection(rim_b)) if rim_skin_zone is not None else None
+        rim_b_skin = _safe_poly(_safe_inter(rim_skin_zone, rim_b)) if rim_skin_zone is not None else None
         # Build TRUE trapezoidal dovetail anchors inside the solid core (narrow neck -> wider head!)
         # Physically locks every outer stripe into the core so it CANNOT pull out or shatter!
         dovetail_geoms: List[Polygon] = []
@@ -1118,23 +1121,23 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
             dt_poly = _safe_poly(Polygon(pts_dt))
             if dt_poly is not None:
                 if hole_boss is not None:
-                    dt_poly = _safe_poly(dt_poly.difference(hole_boss))
+                    dt_poly = _safe_poly(_safe_diff(dt_poly, hole_boss))
                 if dt_poly is not None:
                     dovetail_geoms.append(dt_poly)
-        dovetail_union = _safe_poly(unary_union(dovetail_geoms)) if dovetail_geoms else None
+        dovetail_union = _safe_poly(_safe_union(dovetail_geoms)) if dovetail_geoms else None
         # Ensure zero overlap with solid_core_2d & zero razor-needle outer spikes
         rim_b_cut = _safe_poly(rim_b.buffer(0.02)) if rim_b is not None else None
-        rim_a_skin = _safe_poly(rim_skin_zone.difference(rim_b_cut)) if (rim_skin_zone is not None and rim_b_cut is not None) else rim_skin_zone
+        rim_a_skin = _safe_poly(_safe_diff(rim_skin_zone, rim_b_cut)) if (rim_skin_zone is not None and rim_b_cut is not None) else rim_skin_zone
         if hole_boss is not None:
-            rim_a_skin = _safe_poly(unary_union([g for g in (rim_a_skin, hole_boss) if g is not None]))
-        solid_core_2d = _safe_poly(core_base_disc.difference(dovetail_union)) if dovetail_union is not None else core_base_disc
-        rim_b_core = _safe_poly(unary_union([g for g in (rim_b_skin, dovetail_union) if g is not None]))
+            rim_a_skin = _safe_poly(_safe_union([g for g in (rim_a_skin, hole_boss) if g is not None]))
+        solid_core_2d = _safe_poly(_safe_diff(core_base_disc, dovetail_union)) if dovetail_union is not None else core_base_disc
+        rim_b_core = _safe_poly(_safe_union([g for g in (rim_b_skin, dovetail_union) if g is not None]))
         _add(s_rim_a, rim_a_skin, z_bot, z_top)
         _add(s_rim_b, rim_b_core, z_bot, z_top)
         core_diameter_mm = round(core_outer_r * 2.0, 1)
     else:
         # "eco": full edge-to-edge monolithic core spanning the ENTIRE chip cross-section!
-        solid_core_2d = _safe_poly(body_2d.difference(hole_boss)) if hole_boss is not None else body_2d
+        solid_core_2d = _safe_poly(_safe_diff(body_2d, hole_boss)) if hole_boss is not None else body_2d
         if hole_boss is not None:
             _add(s_rim_a, hole_boss, z_bot, z_top)
         core_diameter_mm = round(diameter, 1)
@@ -1154,7 +1157,7 @@ def generate_chip_model(spec: Dict[str, Any]) -> Dict[str, Any]:
         cav_z0 = snap_to_layer(z_bot + 0.5 * ((z_top - z_bot) - active_cav_h), lh)
         cav_z1 = snap_to_layer(cav_z0 + active_cav_h, lh)
         cav_hole = Point(0.0, 0.0).buffer(active_cav_d * 0.5, resolution=40)
-        core_ring = _safe_poly(solid_core_2d.difference(cav_hole))
+        core_ring = _safe_poly(_safe_diff(solid_core_2d, cav_hole))
         _add(s_core, solid_core_2d, z_bot, cav_z0)
         _add(s_core, core_ring, cav_z0, cav_z1)
         _add(s_core, solid_core_2d, cav_z1, z_top)

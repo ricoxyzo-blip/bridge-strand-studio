@@ -71,12 +71,13 @@ def _check_thin_features(geom, radius_probe: float) -> Tuple[bool, List[Tuple[fl
     removed = geom - geom.buffer(-r).buffer(+r).
     Returns (has_thin, sample_marker_points).
     """
-    eroded = _safe_poly(geom.buffer(-radius_probe))
+    eroded = _safe_poly(geom.buffer(-radius_probe, join_style="round", resolution=8))
     if eroded is None:
         # Whole feature disappeared under erosion -> definitely thin!
         pts = [(p.representative_point().x, p.representative_point().y) for p in _iter_polys(geom)[:4]]
         return True, pts
-    rebuilt = _safe_poly(eroded.buffer(radius_probe * 1.06, join_style="mitre", mitre_limit=2.0))
+    # Round joins avoid GEOS 3.12 mitre BufferBuilder TopologyException (fatal in Pyodide WASM)
+    rebuilt = _safe_poly(eroded.buffer(radius_probe * 1.06, join_style="round", resolution=8))
     removed = _safe_poly(_safe_diff(geom, rebuilt)) if rebuilt is not None else geom
     if removed is None:
         return False, []
@@ -100,8 +101,9 @@ def _check_narrow_gaps(geoms: List[Polygon | MultiPolygon], gap_probe: float) ->
     merged = _safe_poly(_safe_union(geoms))
     if merged is None:
         return False, []
+    # Round joins avoid GEOS 3.12 mitre BufferBuilder TopologyException (fatal in Pyodide WASM)
     closed = _safe_poly(
-        merged.buffer(gap_probe, join_style="mitre", mitre_limit=2.0).buffer(-gap_probe, join_style="mitre", mitre_limit=2.0)
+        merged.buffer(gap_probe, join_style="round", resolution=8).buffer(-gap_probe, join_style="round", resolution=8)
     )
     if closed is None:
         return False, []
@@ -436,12 +438,12 @@ def _selective_thicken(geom, probe_r: float, grow_delta: float, max_grow_area_ra
     Gently reinforce ONLY genuinely thin strokes (eyes, whiskers, fine serifs) without
     bloating already-thick shapes (like bold MAKER letters or solid bells/collars!).
     """
-    eroded = _safe_poly(geom.buffer(-probe_r))
+    eroded = _safe_poly(geom.buffer(-probe_r, join_style="round", resolution=8))
     if eroded is None:
         # Whole polygon is a thin stroke (e.g. whisker/eyebrow line) -> gentle uniform grow
         fg = _safe_poly(geom.buffer(grow_delta, join_style="round", resolution=10))
         return fg if fg is not None else geom
-    rebuilt = _safe_poly(eroded.buffer(probe_r * 1.04))
+    rebuilt = _safe_poly(eroded.buffer(probe_r * 1.04, join_style="round", resolution=8))
     if rebuilt is None:
         return geom
     thin_only = _safe_poly(_safe_diff(geom, rebuilt))
@@ -507,7 +509,7 @@ def auto_fix_layers(
             kept = [p for p in _iter_polys(g) if p.area >= dust_min_area]
             if not kept:
                 continue
-            fg = _safe_poly(unary_union(kept))
+            fg = _safe_poly(_safe_union(kept))
             if fg is None:
                 continue
             # 2. Only reinforce dark/outline layer or single-color layer so yellow/red NEVER eat black outlines!
@@ -529,13 +531,13 @@ def auto_fix_layers(
         for slot, g in parsed:
             kept = [p for p in _iter_polys(g) if p.area >= min_area]
             if kept:
-                fg = _safe_poly(unary_union(kept))
+                fg = _safe_poly(_safe_union(kept))
                 if fg is not None:
                     out.append({"slot": slot, "paths": _shapely_to_layer_paths(fg)})
         return out
 
     if fix_type == "widen_gap":
-        all_u = _safe_poly(unary_union([g for _, g in parsed]))
+        all_u = _safe_poly(_safe_union([g for _, g in parsed]))
         if all_u is None:
             return layers
         minx, miny, maxx, maxy = all_u.bounds
@@ -563,7 +565,7 @@ def auto_fix_layers(
         return out
 
     if fix_type == "fit_safe":
-        all_u = _safe_poly(unary_union([g for _, g in parsed]))
+        all_u = _safe_poly(_safe_union([g for _, g in parsed]))
         if all_u is None:
             return layers
         # Re-center first if shifted off-center so maximum available circular area is used
@@ -624,7 +626,7 @@ def auto_optimize_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
             # Compute current max radius to check whether safe enlargement headroom exists
             parsed_g = layers_to_shapely(cur)
             if parsed_g:
-                ug = _safe_poly(unary_union([g for _, g in parsed_g]))
+                ug = _safe_poly(_safe_union([g for _, g in parsed_g]))
                 if ug is not None:
                     minx, miny, maxx, maxy = ug.bounds
                     cx, cy = 0.5 * (minx + maxx), 0.5 * (miny + maxy)
@@ -641,7 +643,7 @@ def auto_optimize_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
             parsed_before = layers_to_shapely(cur)
             max_r = 0.0
             if parsed_before:
-                u = _safe_poly(unary_union([g for _, g in parsed_before]))
+                u = _safe_poly(_safe_union([g for _, g in parsed_before]))
                 if u is not None:
                     minx, miny, maxx, maxy = u.bounds
                     cx, cy = 0.5 * (minx + maxx), 0.5 * (miny + maxy)

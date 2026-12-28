@@ -16,7 +16,7 @@ import {
   apiPostJson,
   apiPostBinary,
   apiDownload,
-} from "./backend_client.js?v=4";
+} from "./backend_client.js?v=5";
 import {
   loadImageToCanvas,
   vectorizeImageData,
@@ -538,6 +538,10 @@ function autoArrangeFace(faceKey) {
   const face = getFace(faceKey);
   const vis = face.items.filter((x) => x.visible !== false);
   if (!vis.length) return;
+  const rMm = (state.spec?.diameter_mm || 40) * 0.5;
+  const rw = state.spec?.rim_width_mm || 4.2;
+  const safeR = Math.max(8, rMm - rw - 0.9);
+
   if (vis.length === 1) {
     vis[0].transform = defaultTf();
     return;
@@ -545,13 +549,55 @@ function autoArrangeFace(faceKey) {
   if (vis.length === 2) {
     const graphic = vis.find((x) => x.type !== "text") || vis[0];
     const txt = vis.find((x) => x !== graphic) || vis[1];
-    graphic.transform = { x: 0, y: 3.4, scale: 0.62, rotateDeg: 0 };
-    txt.transform = { x: 0, y: -6.6, scale: 0.98, rotateDeg: 0 };
+    // Reset to measure true unscaled bboxes
+    graphic.transform = { x: 0, y: 0, scale: 1, rotateDeg: 0 };
+    txt.transform = { x: 0, y: 0, scale: 1, rotateDeg: 0 };
+    const gb = computeBBox(graphic.layersRaw || []);
+    const tb = computeBBox(txt.layersRaw || []);
+    if (!gb || !tb) {
+      graphic.transform = { x: 0, y: 3.6, scale: 0.6, rotateDeg: 0 };
+      txt.transform = { x: 0, y: -6.9, scale: 0.88, rotateDeg: 0 };
+      return;
+    }
+    const gcx = 0.5 * (gb.minX + gb.maxX), gcy = 0.5 * (gb.minY + gb.maxY);
+    const tcx = 0.5 * (tb.minX + tb.maxX), tcy = 0.5 * (tb.minY + tb.maxY);
+    const gap = Math.max(1.2, rMm * 0.08);
+    // Target vertical split inside safe disc: top 60% graphic, bottom 30% text
+    const maxW = safeR * 1.48;
+    let tScale = Math.min(0.95, (maxW * 0.98) / Math.max(1, tb.w), (safeR * 0.36) / Math.max(1, tb.h));
+    const th = tb.h * tScale;
+    const tY = -(safeR * 0.50);
+    const tTop = tY + th * 0.5;
+    // Place graphic cleanly ABOVE text with guaranteed gap and inside safeR
+    const gAvailH = Math.max(4, (safeR * 0.78) - (tTop + gap));
+    const gAvailW = safeR * 1.24;
+    let gScale = Math.min(0.76, gAvailH / Math.max(1, gb.h), gAvailW / Math.max(1, gb.w));
+    const gh = gb.h * gScale;
+    const gCenterY = tTop + gap + gh * 0.5;
+    // Clamp combined bottom/top inside circle by gentle shrink if needed
+    const topY = gCenterY + gh * 0.5;
+    const botY = tY - th * 0.5;
+    const maxCornerR = (cx, cy, hw, hh) => Math.hypot(Math.abs(cx) + hw, Math.max(Math.abs(cy + hh), Math.abs(cy - hh)));
+    const cornerT = maxCornerR(0, tY, tb.w * tScale * 0.5, th * 0.5);
+    const cornerG = maxCornerR(0, gCenterY, gb.w * gScale * 0.5, gh * 0.5);
+    if (cornerT > safeR - 0.3) {
+      const f = (safeR - 0.3) / cornerT;
+      tScale *= f;
+    }
+    if (cornerG > safeR - 0.3 || topY > safeR - 0.5) {
+      const f = Math.min((safeR - 0.3) / Math.max(1, cornerG), (safeR - 0.5 - (tTop + gap)) / Math.max(1, gh));
+      gScale = Math.max(0.28, gScale * Math.min(1, f));
+    }
+    const finalGh = gb.h * gScale;
+    const finalGy = tTop + gap + finalGh * 0.5 - gcy * gScale;
+    const finalTy = (botY + tb.h * tScale * 0.5) - tcy * tScale;
+    graphic.transform = { x: +(-gcx * gScale).toFixed(2), y: +finalGy.toFixed(2), scale: +gScale.toFixed(2), rotateDeg: 0 };
+    txt.transform = { x: +(-tcx * tScale).toFixed(2), y: +finalTy.toFixed(2), scale: +tScale.toFixed(2), rotateDeg: 0 };
     return;
   }
   const step = 13.0 / Math.max(1, vis.length - 1);
   vis.forEach((it, i) => {
-    it.transform = { x: 0, y: +(6.5 - i * step).toFixed(2), scale: 0.54, rotateDeg: 0 };
+    it.transform = { x: 0, y: +(6.5 - i * step).toFixed(2), scale: 0.58, rotateDeg: 0 };
   });
 }
 
@@ -835,7 +881,7 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
     ctx.restore();
   }
 
-  // Inner decorative ring
+  // Inner decorative ring (exact angle + keepout parity with 3D chip_generator.py!)
   const ir = state.spec.inner_ring_style;
   if (ir === "accent_bars") {
     const rw = state.spec.rim_width_mm || 4.2;
@@ -843,8 +889,8 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
     const barW = Math.max(1.1, Math.min(1.7, rw * 0.27)) * pxPerMm;
     const nB = rim === "five_band" ? 5 : Math.min(8, cnt);
     const step = (Math.PI * 2) / nB;
-    const phB = (rim === "five_band" || rim === "segments") && state.spec.hole_style === "inner_hole" ? step * 0.5 : (rim === "five_band" ? 0 : 0);
-    const spanRatio = rim === "five_band" ? 0.22 : 0.14;
+    const phB = (rim === "five_band" || rim === "segments") && state.spec.hole_style === "inner_hole" ? step * 0.5 : 0;
+    const spanRatio = rim === "five_band" ? 0.11 : 0.08;
     ctx.save();
     ctx.strokeStyle = cRing;
     ctx.lineWidth = barW;
@@ -856,14 +902,131 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
     }
     ctx.restore();
   } else if (ir && ir !== "none") {
-    const rr = (rInMm + 1.2) * pxPerMm;
+    const rw = state.spec.rim_width_mm || 4.2;
+    const bandW = Math.max(0.75, Math.min(1.55, Number(state.spec.inner_ring_width_mm || 1.35), rw * 0.42));
+    const rInRingMm = rInMm + 0.55;
+    const rOutRingMm = rInRingMm + bandW;
+    const rMidMm = 0.5 * (rInRingMm + rOutRingMm);
+    const rr = rMidMm * pxPerMm;
+    const hasHole = state.spec.hole_style === "inner_hole";
+    const holeR = (state.spec.hole_diameter_mm || 3.6) * 0.5;
+    const rad2deg = 180 / Math.PI;
+    const angDiffDeg = (a, b) => Math.abs((((a - b) % 360) + 540) % 360 - 180);
+
+    // Build rim_b angular intervals [centerDegFromTopCW, halfSpanDeg] matching chip_generator.py
+    const rimIntervals = [];
+    if (rim === "segments") {
+      const stepD = 360 / cnt;
+      const phD = hasHole ? stepD * 0.5 : 0;
+      for (let i = 0; i < cnt; i++) rimIntervals.push([phD + i * stepD, stepD * 0.18]);
+    } else if (rim === "five_band") {
+      const stepD = 72;
+      const phD = hasHole ? 36 : 0;
+      for (let i = 0; i < 5; i++) rimIntervals.push([phD + i * stepD, 18]);
+    } else if (rim === "semicircle") {
+      const n = cnt >= 8 ? cnt : 12;
+      const stepD = 360 / n;
+      const phD = hasHole ? stepD * 0.5 : 0;
+      const spotR = Math.max(1.6, Math.min(rw * 0.88, (Math.PI * rMm / n) * 0.62));
+      const dRim = Math.max(0.1, rMm - rMidMm);
+      if (spotR > dRim) {
+        const hs = Math.asin(Math.min(1, Math.sqrt(spotR * spotR - dRim * dRim) / rMidMm)) * rad2deg;
+        for (let i = 0; i < n; i++) rimIntervals.push([phD + i * stepD, hs]);
+      }
+    } else if (rim === "gear") {
+      const n = cnt >= 10 ? cnt : 16;
+      const stepD = 360 / n;
+      const phD = hasHole ? stepD * 0.5 : 0;
+      for (let i = 0; i < n; i++) rimIntervals.push([phD + i * stepD, stepD * 0.255]);
+    } else if (rim === "double_ring") {
+      const n = cnt >= 6 ? cnt : 8;
+      const stepD = 360 / n;
+      for (let i = 0; i < n; i++) {
+        rimIntervals.push([i * stepD - stepD * 0.11, stepD * 0.075]);
+        rimIntervals.push([i * stepD + stepD * 0.11, stepD * 0.075]);
+      }
+    } else if (rim === "sunburst") {
+      const n = 16, stepD = 22.5;
+      for (let i = 0; i < n; i++) rimIntervals.push([i * stepD, stepD * 0.12]);
+    } else if (rim === "card_pips") {
+      const n = 18, stepD = 20;
+      const rPipMid = 0.5 * (rInMm + rMm);
+      for (let i = 0; i < n; i++) {
+        const dotR = Math.max(0.85, rw * (i % 2 === 0 ? 0.31 : 0.19));
+        if (Math.abs(rPipMid - rMidMm) < dotR + bandW * 0.5) {
+          rimIntervals.push([i * stepD, Math.atan2(dotR, rMidMm) * rad2deg]);
+        }
+      }
+    }
+
+    const padDeg = (0.45 / Math.max(1, rMidMm)) * rad2deg;
+    const touchesKeepout = (centerDeg, halfSpanDeg) => {
+      if (hasHole) {
+        for (const off of [-halfSpanDeg, 0, halfSpanDeg]) {
+          const ar = ((centerDeg + off) * Math.PI) / 180;
+          const px = rMidMm * Math.sin(ar), py = rMidMm * Math.cos(ar);
+          if (Math.hypot(px, py - hyMm) < holeR + 2.8) return true;
+        }
+      }
+      for (const [rc, rhs] of rimIntervals) {
+        if (angDiffDeg(centerDeg, rc) < halfSpanDeg + rhs + padDeg) return true;
+      }
+      return false;
+    };
+
+    ctx.save();
     ctx.strokeStyle = cRing;
-    ctx.lineWidth = Math.max(2, 1.15 * pxPerMm);
-    if (ir === "dashes") ctx.setLineDash([4.2 * pxPerMm, 5.2 * pxPerMm]);
-    else if (ir === "dashed") ctx.setLineDash([2.8 * pxPerMm, 2.2 * pxPerMm]);
-    else if (ir === "dots") { ctx.lineCap = "round"; ctx.setLineDash([0.1, 3.8 * pxPerMm]); }
-    ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
-    ctx.setLineDash([]); ctx.lineCap = "butt";
+    ctx.fillStyle = cRing;
+    ctx.lineCap = "butt";
+    if (ir === "dashes") {
+      ctx.lineWidth = bandW * pxPerMm;
+      const stepD = 360 / 12;
+      for (let i = 0; i < 12; i++) {
+        const midD = i * stepD + stepD * 0.5;
+        if (touchesKeepout(midD, 8.2)) continue;
+        const a0 = ((midD - 8.2 - 90) * Math.PI) / 180;
+        const a1 = ((midD + 8.2 - 90) * Math.PI) / 180;
+        ctx.beginPath(); ctx.arc(cx, cy, rr, a0, a1); ctx.stroke();
+      }
+    } else if (ir === "dots") {
+      const dotR = Math.max(0.45, bandW * 0.46);
+      const dotDeg = (dotR / Math.max(1, rMidMm)) * rad2deg;
+      const stepD = 360 / 24;
+      for (let i = 0; i < 24; i++) {
+        const midD = i * stepD;
+        if (touchesKeepout(midD, dotDeg)) continue;
+        const ar = ((midD - 90) * Math.PI) / 180;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(ar) * rr, cy + Math.sin(ar) * rr, dotR * pxPerMm, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (ir === "dashed") {
+      ctx.lineWidth = bandW * 0.76 * pxPerMm;
+      const stepD = 360 / 18;
+      const hs = stepD * 0.275;
+      for (let i = 0; i < 18; i++) {
+        const midD = i * stepD + hs;
+        if (touchesKeepout(midD, hs)) continue;
+        const a0 = ((midD - hs - 90) * Math.PI) / 180;
+        const a1 = ((midD + hs - 90) * Math.PI) / 180;
+        ctx.beginPath(); ctx.arc(cx, cy, rr, a0, a1); ctx.stroke();
+      }
+    } else if (ir === "solid") {
+      if (rimIntervals.length === 0 && !hasHole) {
+        ctx.lineWidth = bandW * 0.78 * pxPerMm;
+        ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+      } else {
+        // Draw solid ring cleanly only inside non-blocked arcs
+        ctx.lineWidth = bandW * 0.78 * pxPerMm;
+        for (let deg = 0; deg < 360; deg += 2) {
+          if (touchesKeepout(deg + 1, 1.0)) continue;
+          const a0 = ((deg - 90) * Math.PI) / 180;
+          const a1 = ((deg + 2.4 - 90) * Math.PI) / 180;
+          ctx.beginPath(); ctx.arc(cx, cy, rr, a0, a1); ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
   }
 
   // Inner hole cutout
@@ -965,8 +1128,27 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
       ctx.restore();
 
       inlineBar.classList.remove("hidden");
-      inlineBar.style.left = `${Math.max(118, Math.min(w - 118, rx))}px`;
+      inlineBar.style.left = `${Math.max(158, Math.min(w - 158, rx))}px`;
       inlineBar.style.top = `${Math.max(54, y0 - 30)}px`;
+      const colorDots = $("#ibColorDots");
+      const curSlot = sel.layersRaw?.[0]?.slot ?? 0;
+      const palKey = pal.join(",") + "|" + curSlot + "|" + sel.id;
+      if (colorDots.dataset.key !== palKey) {
+        colorDots.dataset.key = palKey;
+        colorDots.innerHTML = pal.map((c, idx) => `<button class="mini-color-dot ${idx === curSlot ? "active" : ""}" style="background:${c}" data-cslot="${idx}" title="换成「${swatchName(c)}」" type="button"></button>`).join("");
+        colorDots.querySelectorAll(".mini-color-dot").forEach((btn) => {
+          btn.onclick = (ev) => {
+            ev.stopPropagation();
+            const target = getSelectedItem();
+            if (!target) return;
+            const ns = Number(btn.dataset.cslot);
+            (target.layersRaw || []).forEach((lr) => { lr.slot = ns; });
+            colorDots.dataset.key = "";
+            pushHistory(); renderFaceItemsUI(); renderStep3UI(); draw2D(); scheduleRegenerate(40);
+            toast(`已换色：${swatchName(pal[ns])}`);
+          };
+        });
+      }
       const warpBtn = $("#ibWarp"), warpSep = $("#ibWarpSep");
       const canWarp = sel.type !== "qr";
       warpBtn.classList.toggle("hidden", !canWarp);
@@ -1071,7 +1253,7 @@ function bind2DInteractions() {
       d.item.transform.y = +Math.max(-14, Math.min(14, ny)).toFixed(2);
     } else if (d.mode === "scale") {
       const dist = Math.max(0.5, Math.hypot(wx - d.item.transform.x, wy - d.item.transform.y));
-      d.item.transform.scale = +Math.max(0.25, Math.min(1.5, d.baseScale * (dist / d.startDist))).toFixed(2);
+      d.item.transform.scale = +Math.max(0.25, Math.min(2.6, d.baseScale * (dist / d.startDist))).toFixed(2);
     } else if (d.mode === "rotate") {
       const ang = Math.atan2(wy - d.item.transform.y, wx - d.item.transform.x);
       let rot = d.baseRot - ((ang - d.startAng) * 180) / Math.PI;
@@ -1095,7 +1277,7 @@ function bind2DInteractions() {
     const sel = getSelectedItem();
     if (!sel) return;
     e.preventDefault();
-    sel.transform.scale = +Math.max(0.25, Math.min(1.5, (sel.transform.scale || 1) + (e.deltaY < 0 ? 0.05 : -0.05))).toFixed(2);
+    sel.transform.scale = +Math.max(0.25, Math.min(2.6, (sel.transform.scale || 1) + (e.deltaY < 0 ? 0.05 : -0.05))).toFixed(2);
     pushHistory();
     draw2D();
     scheduleRegenerate(120);
@@ -1187,8 +1369,8 @@ function updateStatsUI() {
   $("#expWeight").textContent = est.single_chip_g ? `${est.single_chip_g} g` : "--";
   $("#expWasteNote").textContent = `预计冲料废料 ${est.flush_waste_g ?? 0}g（单枚约 ${est.per_chip_waste_g ?? 0}g）· 以切片软件为准`;
   if (est.eco_swaps !== undefined && est.full_swaps !== undefined) {
-    $("#ecoSwapHint").textContent = `Ø40一体防碎 · 约 ${est.eco_swaps} 次换色`;
-    $("#fullSwapHint").textContent = `侧面贯穿燕尾 · 约 ${est.full_swaps} 次换色`;
+    $("#ecoSwapHint").textContent = `一体防碎 · ${est.eco_swaps}次换色`;
+    $("#fullSwapHint").textContent = `双色贯穿 · ${est.full_swaps}次换色`;
   }
   const rimTxt = state.spec.rim_mode === "full" ? "燕尾贯穿芯" : "整圈实心芯";
   const edgeTxt = state.spec.edge_profile === "round" ? " · 圆角V槽" : "";
@@ -1329,8 +1511,19 @@ function renderFaceItemsUI() {
   const pal = state.spec.palette;
   bar.innerHTML = face.items.map((it) => {
     const col = pal[it.layersRaw?.[0]?.slot ?? 0] || "#888";
-    return `<div class="elem-chip ${it.id === face.selectedId ? "active" : ""}" data-id="${it.id}"><i style="background:${col}"></i><span>${it.label}</span><button data-del="${it.id}" type="button" title="删除">×</button></div>`;
+    return `<div class="elem-chip ${it.id === face.selectedId ? "active" : ""}" data-id="${it.id}"><i style="background:${col}" data-cycle-color="${it.id}" title="点击切换颜色"></i><span>${it.label}</span><button data-del="${it.id}" type="button" title="删除">×</button></div>`;
   }).join("");
+  bar.querySelectorAll("[data-cycle-color]").forEach((dot) => {
+    dot.onclick = (e) => {
+      e.stopPropagation();
+      const target = face.items.find((x) => x.id === dot.dataset.cycleColor);
+      if (!target || !target.layersRaw?.length) return;
+      const next = ((target.layersRaw[0].slot ?? 0) + 1) % pal.length;
+      target.layersRaw.forEach((lr) => { lr.slot = next; });
+      pushHistory(); renderFaceItemsUI(); renderStep3UI(); draw2D(); scheduleRegenerate(40);
+      toast(`已换色：${swatchName(pal[next])}`);
+    };
+  });
   bar.querySelectorAll(".elem-chip").forEach((el) => {
     el.onmouseenter = () => { state.hoverItemId = el.dataset.id; draw2D(); };
     el.onmouseleave = () => { state.hoverItemId = null; draw2D(); };
@@ -1374,17 +1567,36 @@ function renderStep3UI() {
   const pal = state.spec.palette;
   const parts = [["base", "底盘"], ["core", "中间芯"], ["rim_a", "主边"], ["rim_b", "边条"], ["inner_ring", "刻线"]];
   const pl = $("#partAssignList");
+  const frontCur = state.faces.front.items[0]?.layersRaw?.[0]?.slot;
+  const backCur = state.faces.back.items[0]?.layersRaw?.[0]?.slot;
+  const faceRows = [];
+  if (state.faces.front.items.length) faceRows.push(["__front", "正面图案", frontCur]);
+  if (state.faces.back.items.length) faceRows.push(["__back", "背面图案", backCur]);
   pl.innerHTML = parts.map(([k, lbl]) => `
     <div class="part-assign-row">
       <span>${lbl}</span>
       <div class="slot-dots">
         ${pal.map((c, idx) => `<button class="slot-dot-pick ${state.spec.slot_map[k] === idx ? "active" : ""}" style="background:${c}" data-role="${k}" data-idx="${idx}" title="${swatchName(c)}" type="button"></button>`).join("")}
       </div>
+    </div>`).join("") + faceRows.map(([k, lbl, cur]) => `
+    <div class="part-assign-row">
+      <span>${lbl}</span>
+      <div class="slot-dots">
+        ${pal.map((c, idx) => `<button class="slot-dot-pick ${cur === idx ? "active" : ""}" style="background:${c}" data-face-role="${k}" data-idx="${idx}" title="${swatchName(c)}" type="button"></button>`).join("")}
+      </div>
     </div>`).join("");
-  pl.querySelectorAll(".slot-dot-pick").forEach((b) => {
+  pl.querySelectorAll("[data-role]").forEach((b) => {
     b.onclick = () => {
       state.spec.slot_map[b.dataset.role] = Number(b.dataset.idx);
       pushHistory(); renderStep3UI(); draw2D(); scheduleRegenerate(50);
+    };
+  });
+  pl.querySelectorAll("[data-face-role]").forEach((b) => {
+    b.onclick = () => {
+      const fk = b.dataset.faceRole === "__front" ? "front" : "back";
+      const ns = Number(b.dataset.idx);
+      getFace(fk).items.forEach((it) => (it.layersRaw || []).forEach((lr) => { lr.slot = ns; }));
+      pushHistory(); renderStep3UI(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(50);
     };
   });
 
@@ -1534,10 +1746,10 @@ async function applyTemplate(tplId) {
   state.faces.back = { items: [], selectedId: null };
   const frontSlot = t.rim === "five_band" ? (state.spec.slot_map.inner_ring ?? 1) : highContrastSlot(state.spec.slot_map.base, state.spec.palette);
   if (t.icon) state.faces.front.items.push(makeIconItem(t.icon, frontSlot));
-  if (t.text) await addTextItem("front", t.text, "straight", { fontId: "harmony", wMm: 20.0, allowWasmLazy: false });
+  if (t.text) await addTextItem("front", t.text, "straight", { fontId: "harmony", wMm: 22.0, allowWasmLazy: false });
   if (state.faces.front.items.length > 1) autoArrangeFace("front");
   if (t.backQr) addQrItem("back", "https://elegoo.com", "square");
-  else if (t.backText) await addTextItem("back", t.backText, "straight", { fontId: "harmony", wMm: 20.0, allowWasmLazy: false });
+  else if (t.backText) await addTextItem("back", t.backText, "straight", { fontId: "harmony", wMm: 22.0, allowWasmLazy: false });
   else if (t.backIcon) state.faces.back.items.push(makeIconItem(t.backIcon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
   else if (t.icon) state.faces.back.items.push(makeIconItem(t.icon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
   state.faces.front.selectedId = null;
@@ -1551,7 +1763,7 @@ function applyVectorizedImage(label = "上传图片") {
   const vi = state.vecImage;
   if (!vi.imageData) return;
   const res = vectorizeImageData(vi.imageData, {
-    mode: vi.mode, maxColors: vi.maxColors, smoothLevel: 1, detailLevel: 3, removeBg: vi.removeBg, bgPickRgb: vi.bgPickRgb, targetSizeMm: 22.0,
+    mode: vi.mode, maxColors: vi.maxColors, smoothLevel: 1, detailLevel: 3, removeBg: vi.removeBg, bgPickRgb: vi.bgPickRgb, targetSizeMm: 24.0,
   });
   const pv = $("#vecOutPreview"), pctx = pv.getContext("2d");
   pctx.clearRect(0, 0, pv.width, pv.height);

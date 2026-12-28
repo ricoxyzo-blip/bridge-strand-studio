@@ -406,6 +406,28 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--border);
   margin: 0 2px;
 }
+.mini-bar-colors {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 3px;
+}
+.mini-color-dot {
+  width: 17px;
+  height: 17px;
+  border-radius: var(--r-full);
+  border: 1.5px solid rgba(0, 0, 0, 0.22);
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 120ms ease-out, box-shadow 120ms ease-out;
+}
+.mini-color-dot:hover { transform: scale(1.12); }
+.mini-color-dot.active {
+  border-color: #FFFFFF;
+  box-shadow: 0 0 0 2px var(--brand-hover);
+  transform: scale(1.08);
+}
 
 /* Live 3D PiP Mini Window (bottom-right) / Expandable Full Stage */
 .pip-3d-wrap {
@@ -525,10 +547,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .step-pane {
   flex: 1;
   min-height: 0;
-  padding: 14px 16px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -539,7 +561,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .pane-head-row { display: flex; align-items: center; justify-content: space-between; }
 .head-mini-actions { display: flex; align-items: center; gap: 6px; }
 
-.field-block { display: flex; flex-direction: column; gap: 8px; }
+.field-block { display: flex; flex-direction: column; gap: 6px; }
 .field-label { font-size: 12px; font-weight: 700; color: var(--text-2); }
 .field-label-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; color: var(--text-2); }
 
@@ -553,17 +575,17 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--bg-card);
   border: 1.5px solid var(--border);
   border-radius: var(--r-sm);
-  padding: 5px 4px;
+  padding: 4px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   transition: all 160ms ease-out;
   box-shadow: var(--sh-card);
 }
 .tpl-card:hover { border-color: var(--border-strong); }
 .tpl-card.active { border-color: var(--brand); background: var(--brand-soft); }
-.tpl-card canvas { width: 46px; height: 46px; border-radius: var(--r-full); }
+.tpl-card canvas { width: 42px; height: 42px; border-radius: var(--r-full); }
 .tpl-card span { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; }
 
 .field-pair-row {
@@ -586,16 +608,17 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--bg-card);
   border: 1.5px solid var(--border);
   border-radius: var(--r-sm);
-  padding: 8px 10px;
+  padding: 7px 9px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
   text-align: left;
   transition: all 160ms ease-out;
+  min-width: 0;
 }
-.mode-card strong { font-size: 13px; color: var(--text); }
-.mode-card span { font-size: 12px; color: var(--text-2); }
+.mode-card strong { font-size: 13px; color: var(--text); white-space: nowrap; }
+.mode-card span { font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .mode-card.active { border-color: var(--brand); background: var(--brand-soft); }
 
 .pill-btn {
@@ -897,17 +920,17 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--bg-card);
   border: 1.5px solid var(--border);
   border-radius: var(--r-sm);
-  padding: 5px 2px;
+  padding: 4px 2px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
-.pal-card canvas { width: 38px; height: 38px; border-radius: var(--r-full); }
+.pal-card canvas { width: 32px; height: 32px; border-radius: var(--r-full); }
 .pal-card span { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; }
 .pal-card.active { border-color: var(--brand); background: var(--brand-soft); }
 
-.part-assign-list { display: flex; flex-direction: column; gap: 5px; }
+.part-assign-list { display: flex; flex-direction: column; gap: 3px; }
 .part-assign-row {
   display: flex;
   align-items: center;
@@ -915,13 +938,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
-  padding: 5px 10px;
+  padding: 3px 10px;
 }
-.part-assign-row span { font-size: 13px; font-weight: 600; }
-.slot-dots { display: flex; gap: 6px; }
+.part-assign-row span { font-size: 12px; font-weight: 600; }
+.slot-dots { display: flex; gap: 5px; }
 .slot-dot-pick {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: var(--r-full);
   border: 2px solid rgba(0, 0, 0, 0.14);
 }
@@ -1158,4 +1181,31 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   box-shadow: var(--sh-pop);
   z-index: 95;
   max-width: 320px;
+}
+
+/* Responsive safeguard: keep Flip button & 3D PiP from colliding on narrow viewports */
+@media (max-width: 1120px) {
+  .pip-3d-wrap:not(.expanded) {
+    width: 176px;
+    height: 132px;
+    right: 12px;
+    bottom: 12px;
+  }
+  .flip-chip-btn {
+    left: 16px;
+    transform: none;
+    bottom: 48px;
+    height: 38px;
+    padding: 0 12px 0 6px;
+    font-size: 12px;
+  }
+  .flip-chip-btn:hover { transform: translateY(-1px); }
+  .stage-spec-badge {
+    left: 16px;
+    bottom: 12px;
+    max-width: calc(100% - 208px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }

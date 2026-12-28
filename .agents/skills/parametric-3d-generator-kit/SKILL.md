@@ -1,27 +1,44 @@
 ---
 name: parametric-3d-generator-kit
 description: >-
-  可复用的纯浏览器 WASM + 本地双模 3D 打印参数化生成器工程规范与避坑手册（沉淀自 bridge_strand_studio 与 chip_studio V4）。
-  在新建任何 3D 参数化生成器、桥接细丝/牺牲墙/悬空丝模型、多色平嵌筹码/纪念币/钥匙扣、或涉及 .3MF 切片打包、曲面配合治具、Pyodide 在线部署时 MUST 先读取本 Skill，
-  并直接复用 `e:\建模\generator_kit\` 中的底层件与 `chip_studio/` 的多色/字体/矢量经验，避免重复造轮子与重踩实机打印坑。
+  3D 打印参数化生成器工程规范与避坑手册（覆盖新一代 Vite + Three.js + Manifold WASM 秒开前端/平台双栖架构，
+  以及存量 Python + Pyodide v0.29.3 双模脚手架，沉淀自 bridge_strand_studio 与 chip_studio V4）。
+  在新建任何 3D 参数化生成器、特种 FDM 工艺/多色平嵌/批量排盘/精密卡扣模型、或涉及 .3MF 切片打包与平台接入时 MUST 先读取本 Skill，
+  避免重复造轮子与重踩实机打印坑。
 ---
 
 # Parametric 3D Generator Kit（工程复用与避坑手册）
 
-在 `e:\建模` 新建任何 3D 打印参数化生成器时，**底层代码直接从 `e:\建模\generator_kit\` 拷贝**，UI 设计同步遵循 `makerlab-ui-system` Skill。
+在 `e:\建模` 新建 3D 打印参数化生成器时，优先采用第 1.1 节纯前端秒开 WASM + 平台/离线双栖架构；维护或扩展存量 Python 双模项目时，底层代码直接从 `e:\建模\generator_kit\` 拷贝；UI 设计同步遵循 `makerlab-ui-system` Skill。
 
-## 1. 标准技术栈（零服务器费、开箱即分享）
+## 1. 标准技术栈（双轨：新项目秒开 WASM 优先 + 存量 Python 双模维护）
 
-- **几何内核**：纯 **`NumPy + Shapely`**，严禁在核心几何模块里引入 `trimesh` / `scipy` / `open3d` 等重依赖（Pyodide v0.27.5 原生内置 `numpy` 和 `shapely`；`.3MF` 缩略图兜底可选用 `Pillow`）。
+### 1.1 新项目首选：纯前端秒开 WASM + 平台/离线双栖架构（推荐）
+- **工程骨架**：`Vite + TypeScript + Vue 3`，静态相对路径挂载（`base: './'`，资源引用走 `import.meta.env.BASE_URL`）。
+- **3D 渲染与外部化**：使用 `Three.js` 并在面向宿主平台发布时将其设为构建 `external`（`rollupOptions.external: ['three', /^three\//]`，由 `index.html` 的 `<script type="importmap">` 按环境映射），配合写实 PLA PBR 棚拍光（HDR 环境贴图、接触阴影、32° 法线折痕阈值、XYZ 视图操作轴）提升成品摄影质感。
+- **核心几何与图形轮子（0.3 秒冷启动，彻底告别 Pyodide 重加载）**：
+  - `elalish/manifold`（`Manifold WASM`，约 `1–2 MB`，C++ 级水密布尔零崩溃）；
+  - `opentype.js`（轻量字体转矢量轮廓，替代几十 MB 的运行时 `matplotlib`；按需从平台素材接口或本地开源字体目录懒加载）；
+  - `AngusJohnson/Clipper2`（2D 偏置与布尔防微缝尖刺）、`visioncortex/vtracer`（彩图转矢量）、`cozmo/jsQR`（二维码导出前真解码拦截）；
+  - 彩图多色量化：放在 Web Worker 中执行 **Lab 空间 K-Means++ + ΔE76 合并 + 耗材色板 LUT 吸附**，不卡主线程且色槽映射准确。
+- **平台 SDK 离线双栖适配**：将外部创客平台 SDK（登录、云端项目存档、真实机型列表、字体/SVG 素材库、一键唤起切片软件、埋点）封装在独立薄适配层 `platformAdapter.ts` 中——宿主环境内走原生能力，本地或静态站点打开时自动平滑降级为 `localStorage` + 本地下载 `.3MF`。
+- **纯前端生产级 `.3MF` 打包（如 `fflate`）**：
+  - 严格右手系 **Z-up、单位 mm、底面 `Z = 0`**，外法线逆时针 CCW；
+  - 盘面校验区分**编辑态容差 `0.01 mm`** 与 **导出态四边强制留白 `> 15 mm`**（自动居中/分盘）；
+  - 完整写入多盘浅底摄影棚缩略图（`Metadata/plate_N.png` + `Metadata/model_settings.config` + `[Content_Types].xml` + `_rels/.rels`），并内嵌标准模板配方 JSON（支持拖回网页重编与平台模板复用）；
+  - 自主掌控 ZIP/XML 层后，可同步补齐通用导出库普遍缺失的**暗槽暂停层 XML**、**按对象逐件打印（Print by Object）减废料排布**与**干净耗材槽位**。
+
+### 1.2 存量 Python 双模脚手架（维护 `bridge_strand_studio` / `chip_studio` / `gear_unicorn_studio`）
+- **几何内核**：纯 **`NumPy + Shapely`**，严禁在核心几何模块里引入 `trimesh` / `scipy` / `open3d` 等重依赖（`.3MF` 缩略图兜底可选用 `Pillow`）。
 - **网格协议**：右手系 **Z-up，单位 mm，打印底面严格 `Z = 0`**，外法线逆时针 CCW。统一返回：
   ```python
   {"verts": v, "tris": t, "parts": {...}, "preview_parts": {...}, "stats": {...}}
   ```
 - **前后端二进制传输**：`<uint32 tri_count>` + 连续 `float32` 数组 `(px, py, pz, nx, ny, nz)`，零 JSON 膨胀；有机参考体开启 `smooth=True` 顶点平均法线。
 - **双模运行**：本地 `server.py`（`/api/health` 探测成功 → `"server"`）与静态 GitHub Pages（Pyodide **`v0.29.3`** WASM → `"wasm"`）共用**完全相同的接口契约**。
-  - **Pyodide Shapely 踩坑（血泪）**：`v0.27.5` 的共享包 `geos-3.12.1.zip` 遇到 `0.00018 mm²` 擦边微缝或 `set_precision(..., mode="valid_output")` 会直接抛不可捕获的 C++ `TopologyException` 导致整个 WASM 引擎崩溃；**一律使用 `Pyodide v0.29.3`（内置静态链接 `shapely 2.0.7`）+ OverlayNG `grid_size=0.005`（`union_all`/`difference`/`intersection`）+ 入参 `_clean_ring_pts` 去折返尖刺**。
-  - 静态部署时字体 `@font-face` 一律用相对路径 `./fonts/...`（禁止 `/fonts/...`），重型文字渲染库（如 `matplotlib` + CJK 字体）按需懒加载。
-- **3D 预览引擎**：直接用 `generator_kit/web/webgl_viewer_core.js` 或升级版 `chip_studio/web/webgl_viewer_core.js`（原生 WebGL2、软接触 AO 阴影、哑光/丝绸光照、底部补光、`clipZ` 剖切、非剖切态 `gl.CULL_FACE`），无需引入 Three.js。
+  - **Pyodide Shapely 踩坑（血泪）**：旧版 `v0.27.5` 的 `geos-3.12.1.zip` 遇 `0.00018 mm²` 擦边微缝或 `set_precision(..., mode="valid_output")` 会触发不可捕获的 C++ `TopologyException` 导致整个 WASM 崩溃；**一律锁死 `Pyodide v0.29.3`（内置静态链接 `shapely 2.0.7`）+ OverlayNG `grid_size=0.005`（`union_all`/`difference`/`intersection`）+ 入参 `_clean_ring_pts` 去折返尖刺**。
+  - 静态部署时字体 `@font-face` 一律用相对路径 `./fonts/...`（禁止 `/fonts/...`），无 3D 刻字需求的项目严禁打包中文字体。
+- **存量 3D 预览引擎**：沿用 `generator_kit/web/webgl_viewer_core.js` 或 `chip_studio/web/webgl_viewer_core.js`（原生 WebGL2、软接触 AO 阴影、底部补光、`clipZ` 剖切、非剖切态 `gl.CULL_FACE`）。
 - **静态构建**：若有 `docs/`（如 `bridge_strand_studio`），每次修改 `core/` 或 `web/` 后必须运行 `build_pages.py` 重新打包，**禁止手改 `docs/`**。
 
 ## 2. 多色平嵌筹码 / 纪念币 / 钥匙扣铁律（沉淀自 `chip_studio` V4）
@@ -75,14 +92,18 @@ description: >-
    - **默认单色输出（`multicolor=False`）**：绝不默认塞多槽 `<basematerials>`（仅在筹码/钥匙扣等明确多色工具中默认多色），避免单色模型误触发换料。
 5. **层高严格对齐**：所有竖直 `z` 和层距 `z_pitch` 用 `snap_to_layer()` / `snap_pitch()` 对齐到整数倍 `layer_height`。
 
-## 4. 装配与治具配合铁律
+## 4. 装配、配合公差与批量排盘铁律
 
 1. **曲面件配曲面治具，严禁用平面近似**：
    - 对弯曲外壳做插塞/治具时，必须沿同一条 3D 曲线（弦长投影 `x(phi)`、`d(x)` 矢高）生成匹配曲面，并给 FDM **单边 `0.75 mm` 间隙 + `1.0–1.15 mm` 引导倒角**。
 2. **少用细长 Z 轴分叉卡扣**：
    - FDM 沿 Z 层间容易掰断。优先采用 **45° 自支撑阶梯大面积贴合舌片**（如 `12 mm` 搭接 + `0.15 mm` 胶层间隙），兼容纳米双面胶/魔术贴/热熔胶。
-3. **用户颜色选择必须贯穿导出**：
-   - 预览改色时，同步把 `filament_color` / 料槽色板传给后端与 WASM Worker，写入 `.3MF` 的 `filament_colour`。
+3. **精密卡槽/卡扣类工具必须自带「5 分钟 3 挡公差测试小样」**：
+   - 洞洞板挂扣、滑盖卡盒、旋钮轴孔、插槽件均受耗材收缩影响（例：卡槽常见 PLA 单边 `+0.15 mm` / 总 `+0.30 mm`，PETG 需放宽至 `+0.35 mm`）；一键提供紧/标准/松测试块导出并允许用户在界面反选挡位，大幅降低首打翻车率。
+4. **批量整盘排产与防废料原则**：
+   - 凡涉及多件差异化定制（色卡、名单牌、插牌、展架组件），优先支持多行文本/表格粘贴批量生成、自动按热床四边 `> 15 mm` 留白分页排盘；多卷不同耗材同盘打印单色件时，支持按对象逐件打印（Print by Object）预留喷头避让间距，极大降低换料废料。
+5. **用户颜色选择必须贯穿导出**：
+   - 预览改色时，同步把 `filament_color` / 料槽色板传给几何与打包层，准确写入 `.3MF` 的 `filament_colour` 与 MMU 槽位，绝不残留默认废槽。
 
 ## 5. 视觉验收与反自嗨规则
 

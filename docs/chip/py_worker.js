@@ -9,7 +9,7 @@ const PYODIDE_CDNS = [
   "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/",
 ];
 
-const CORE_CACHE_VER = "12";
+const CORE_CACHE_VER = "13";
 const CORE_FILES = [
   "__init__.py",
   "mesh_utils.py",

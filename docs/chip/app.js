@@ -5,9 +5,9 @@
  * 50-step Undo/Redo, drag-anywhere .3MF/image import, and 1080x1080 showcase PNG.
  */
 import { createStudioViewer } from "./webgl_viewer_core.js?v=27";
-import { BUILTIN_ICONS } from "./icons_library.js?v=4";
+import { BUILTIN_ICONS } from "./icons_library.js?v=5";
 import { EXTRA_ICONS } from "./icons_extra.js?v=24";
-import { qrToVectorPaths } from "./qr_gen.js?v=2";
+import { qrToVectorPaths } from "./qr_gen.js?v=3";
 import { renderShowcaseCardPng } from "./showcase_export.js?v=15";
 import {
   initBackend,
@@ -16,7 +16,7 @@ import {
   apiPostJson,
   apiPostBinary,
   apiDownload,
-} from "./backend_client.js?v=9";
+} from "./backend_client.js?v=10";
 import {
   loadImageToCanvas,
   vectorizeImageData,
@@ -26,7 +26,7 @@ import {
   rgbToHex,
 } from "./vectorizer.js?v=4";
 
-import { editions } from "./editions.js?v=2";
+import { editions } from "./editions.js?v=3";
 const ALL_ICONS = [...BUILTIN_ICONS, ...EXTRA_ICONS];
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -594,7 +594,7 @@ async function addTextItem(faceKey, text, mode, opts = {}) {
   return item;
 }
 
-function addQrItem(faceKey, text, styleOverride = null) {
+function addQrItem(faceKey, text, styleOverride = null, opts = {}) {
   const style = styleOverride || state.qrStyle;
   const chipD = Number(state.spec?.diameter_mm || 40);
   // Fit crisply inside the inner ring (~Ø27mm on a 40mm chip) while maximizing printable module width
@@ -608,37 +608,136 @@ function addQrItem(faceKey, text, styleOverride = null) {
     type: "qr",
     label: "二维码",
     layersRaw: [{ slot: qrSlot, label: "二维码", paths: qr.paths }],
-    meta: { kind: "qr", text, module_mm: qr.moduleMm, version: qr.version, style },
+    meta: {
+      kind: "qr", text, module_mm: qr.moduleMm, version: qr.version, style,
+      qrSize: qr.qrSize, quietModules: qr.quietModules, boxSizeMm: qr.boxSizeMm, grid: qr.grid,
+    },
     transform: defaultTf(),
     visible: true,
   };
   const face = getFace(faceKey);
   const exIdx = face.items.findIndex((x) => x.type === "qr");
+  let replacedOthers = false;
   if (exIdx >= 0) {
     item.transform = { ...face.items[exIdx].transform };
     item.id = face.items[exIdx].id;
     face.items[exIdx] = item;
   } else {
-    face.items.push(item);
+    if (!state.iconStackMode && !opts.keepOthers && face.items.some((x) => x.visible !== false)) {
+      face.items = [item];
+      replacedOthers = true;
+    } else {
+      face.items.push(item);
+    }
   }
   face.selectedId = item.id;
-  updateQrReadabilityUI(qr, pal[qrSlot], pal[baseSlot]);
-  return item;
+  const scan = verifyQrFaceScannable(faceKey);
+  updateQrReadabilityUI(qr, pal[qrSlot], pal[baseSlot], scan);
+  return { item, replacedOthers, scan };
 }
 
-function updateQrReadabilityUI(qr, fgHex, bgHex) {
+function verifyQrFaceScannable(faceKey) {
+  const face = getFace(faceKey);
+  const qrItem = face.items.find((x) => x.visible !== false && x.type === "qr");
+  if (!qrItem) return null;
+  let { grid, qrSize, quietModules, boxSizeMm, text, style } = qrItem.meta || {};
+  if (!grid && text) {
+    try {
+      const rebuilt = qrToVectorPaths(text, boxSizeMm || 19.6, "M", quietModules ?? 1, style || "square");
+      grid = rebuilt.grid; qrSize = rebuilt.qrSize; quietModules = rebuilt.quietModules; boxSizeMm = rebuilt.boxSizeMm;
+      qrItem.meta.grid = grid; qrItem.meta.qrSize = qrSize; qrItem.meta.quietModules = quietModules; qrItem.meta.boxSizeMm = boxSizeMm;
+    } catch { return null; }
+  }
+  if (!grid || !qrSize) return null;
+
+  const size = 256;
+  const off = document.createElement("canvas");
+  off.width = size; off.height = size;
+  drawChipOnCanvas(off, faceKey, size, state.spec, face);
+  const ctx = off.getContext("2d");
+  const imgData = ctx.getImageData(0, 0, size, size).data;
+  const m = getChipMetrics2D(off, size, state.spec);
+
+  const pal = state.spec.palette;
+  const baseHex = pal[state.spec.slot_map.base ?? 0] || "#F4F2EC";
+  const qrHex = pal[qrItem.layersRaw?.[0]?.slot ?? 1] || "#1F2227";
+  const contrast = wcagContrast(qrHex, baseHex);
+  const qrLum = relLum(qrHex), baseLum = relLum(baseHex);
+  const midLum = (qrLum + baseLum) * 0.5;
+  const darkIsFg = qrLum < baseLum;
+
+  const tf = qrItem.transform || defaultTf();
+  const s = tf.scale || 1;
+  const rad = ((tf.rotateDeg || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad), sin = Math.sin(rad);
+  const totalMods = qrSize + (quietModules ?? 1) * 2;
+  const modMm = (boxSizeMm || 19.6) / totalMods;
+  const half = (boxSizeMm || 19.6) * 0.5;
+
+  function sampleIsFg(lx, ly) {
+    const wx = lx * s * cos - ly * s * sin + (tf.x || 0);
+    const wy = lx * s * sin + ly * s * cos + (tf.y || 0);
+    const px = Math.round(m.toX(wx));
+    const py = Math.round(m.toY(wy));
+    if (px < 0 || px >= size || py < 0 || py >= size) return null;
+    const idx = (py * size + px) * 4;
+    const lum = relLum(rgbToHex(imgData[idx], imgData[idx + 1], imgData[idx + 2]));
+    return darkIsFg ? lum < midLum : lum > midLum;
+  }
+
+  let total = 0, mismatched = 0, finderBad = 0;
+  const isFinder = (r, c) =>
+    (r < 7 && c < 7) || (r < 7 && c >= qrSize - 7) || (r >= qrSize - 7 && c < 7);
+  for (let r = 0; r < qrSize; r++) {
+    for (let c = 0; c < qrSize; c++) {
+      const lx = -half + (c + (quietModules ?? 1) + 0.5) * modMm;
+      const ly = half - (r + (quietModules ?? 1) + 0.5) * modMm;
+      const expected = Boolean(grid[r][c]);
+      const got = sampleIsFg(lx, ly);
+      total++;
+      if (got !== expected) {
+        mismatched++;
+        if (isFinder(r, c)) finderBad++;
+      }
+    }
+  }
+  const errRate = total ? mismatched / total : 1;
+  const effModMm = modMm * s;
+  const minModMm = (state.spec.nozzle_mm || 0.4) <= 0.25 ? 0.30 : 0.55;
+  const reasons = [];
+  if (contrast < 3.2) reasons.push(`反差偏低（${contrast.toFixed(1)}:1）`);
+  if (finderBad > 2) reasons.push("定位角被其他图案或边界遮挡");
+  else if (errRate > 0.06) reasons.push(`约 ${Math.round(errRate * 100)}% 码块被遮挡或裁切`);
+  if (effModMm < minModMm) reasons.push(`格宽 ${effModMm.toFixed(2)}mm 过细`);
+  return {
+    ok: reasons.length === 0,
+    contrast,
+    effModMm,
+    errRate,
+    finderBad,
+    reasons,
+  };
+}
+
+function updateQrReadabilityUI(qr, fgHex, bgHex, scan = null) {
   const note = $("#qrInfoNote");
   if (!note || !qr) return;
+  if (scan && !scan.ok) {
+    note.className = "qr-status-note warn";
+    note.textContent = `当前二维码可能无法扫码：${scan.reasons.join("；")}。`;
+    return;
+  }
   const cr = wcagContrast(fgHex, bgHex);
+  const effMod = scan?.effModMm ?? qr.moduleMm;
   if (cr < 3.2) {
     note.className = "qr-status-note warn";
     note.textContent = `对比度偏低（${cr.toFixed(1)}:1），建议换深色码+象牙白底。`;
-  } else if (qr.moduleMm < 0.78) {
+  } else if (effMod < 0.78) {
     note.className = "qr-status-note warn";
-    note.textContent = `格子偏细（${qr.moduleMm.toFixed(2)}mm），建议缩短网址或用方格样式。`;
+    note.textContent = `格子偏细（${effMod.toFixed(2)}mm），建议缩短网址或用方格样式。`;
   } else {
     note.className = "qr-status-note ok";
-    note.textContent = `对比清晰（${cr.toFixed(1)}:1 · 格宽 ${qr.moduleMm.toFixed(2)}mm），打印前请手机实测。`;
+    note.textContent = `扫码像素校验通过（反差 ${cr.toFixed(1)}:1 · 格宽 ${effMod.toFixed(2)}mm）。`;
   }
 }
 
@@ -2272,6 +2371,12 @@ function showExportWarnings(stats) {
     const [w, h] = stats.bbox_mm;
     warnings.push("排版 " + w + " × " + h + " mm 超出可用打印区，请减少数量或分盘。");
   }
+  for (const fk of ["front", "back"]) {
+    const scan = verifyQrFaceScannable(fk);
+    if (scan && !scan.ok) {
+      warnings.push(`${fk === "front" ? "正面" : "背面"}二维码可能无法扫码：${scan.reasons.join("；")}，请先调整再打印。`);
+    }
+  }
   $("#btnDownload3MF").disabled = arranging || stats?.bed_fit === false;
   $("#btnDownloadSTL").disabled = Boolean(arranging || state.mixedPlate || stats?.bed_fit === false);
   const box = $("#exportWarnings");
@@ -2346,6 +2451,7 @@ function gotoStep(n) {
   if (state.step === 3 && n !== 3) focusPart(null);
   if (n !== 2 && state.editCamera) toggleArtworkEditing();
   $("#editArtwork").classList.toggle("hidden", n === 4);
+  $("#btnTopExport").classList.toggle("hidden", n === 4);
   const changePlate = (state.step === 4) !== (n === 4) && (state.spec.plate_count > 1 || state.mixedPlate || arranging);
   state.step = n;
   state.showMarkers = false;
@@ -2558,15 +2664,8 @@ function renderImageControls() {
   original.classList.toggle("hidden", !layer.sourceColor || item.meta.mode !== "color");
   original.title = layer.sourceColor || "";
   original.onclick = () => paintRegion(item, layer.sourceColor);
-  const hex = $("#paintHex");
-  hex.value = pal[layer.slot];
-  hex.onkeydown = (e) => { if (e.key === "Enter") hex.blur(); };
-  hex.onchange = () => {
-    const color = hex.value.trim().replace(/^#/, "").toUpperCase();
-    hex.value = pal[layer.slot];
-    if (!/^[0-9A-F]{6}$/.test(color)) return toast("请输入 6 位色值，例如 #125644");
-    paintRegion(item, "#" + color);
-  };
+  const cap = $("#imageColorCount");
+  if (cap) cap.textContent = `已用 ${pal.length}/8 色`;
   const strip = $("#imageRegions");
   strip.replaceChildren();
   layers.forEach((lr, index) => {
@@ -2595,15 +2694,23 @@ function renderImageControls() {
   });
   const choices = $("#imageColors");
   choices.replaceChildren();
-  const colors = new Set([...pal, ...state.presets.elegoo_swatches.map((s) => s.hex)]);
-  for (const c of colors) {
+  const inUse = [...new Set(pal)];
+  const extras = state.presets.elegoo_swatches.map((s) => s.hex).filter((c) => !inUse.includes(c));
+  const addSwatch = (c, tag) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.title = swatchName(c);
+    b.title = tag ? `${swatchName(c)}（${tag}）` : swatchName(c);
     b.className = c === pal[layer.slot] ? "paint-swatch active" : "paint-swatch";
     b.style.background = c;
     b.onclick = () => paintRegion(item, c);
     choices.append(b);
+  };
+  inUse.forEach((c) => addSwatch(c, "已在筹码中，零新增换色"));
+  if (extras.length) {
+    const sep = document.createElement("div");
+    sep.className = "image-color-sep";
+    choices.append(sep);
+    extras.forEach((c) => addSwatch(c, "新增一卷耗材"));
   }
   const custom = document.createElement("label");
   custom.className = "custom-paint";
@@ -2888,11 +2995,12 @@ async function download3MF() {
     const { blob, filename: fname } = await apiDownload("export/3mf", payload, "chip.3mf");
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = plateFilename(fname); a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    // Open Post-Export Completion Modal
+    // Open Post-Export Completion Dialog (display exact light-before-dark slicer load order)
     $("#doneFileName").textContent = plateFilename(fname);
     $("#doneWarning").textContent = $("#exportWarnings").textContent;
-    $("#doneColorsRow").innerHTML = state.spec.palette.map((c) => `<span class="vec-swatch-chip"><i style="background:${c}"></i><span>${swatchName(c)}</span></span>`).join("");
-    $("#doneModal").classList.remove("hidden");
+    const orderedColors = [...new Set(state.spec.palette)].sort((a, b) => relLum(b) - relLum(a));
+    $("#doneColorsRow").innerHTML = orderedColors.map((c, idx) => `<span class="vec-swatch-chip"><i style="background:${c}"></i><span>${idx + 1}. ${swatchName(c)}</span></span>`).join("");
+    $("#doneModal").showModal();
   } catch (err) { toast(friendlyError(err, "导出失败，请重试"), 3200); }
 }
 
@@ -2908,14 +3016,30 @@ function bindEvents() {
   bindLibrary();
   bindTray();
   for (const button of $$("dialog .modal-close")) button.onclick = () => button.closest("dialog").close();
+  for (const dlg of $$("dialog.studio-dialog")) {
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  }
   $$(".step-pill").forEach((b) => b.onclick = () => gotoStep(Number(b.dataset.step)));
   $$("[data-goto]").forEach((b) => b.onclick = () => gotoStep(Number(b.dataset.goto)));
   $("#btnTopExport").onclick = () => gotoStep(4);
   $("#btnUndo").onclick = doUndo;
   $("#btnRedo").onclick = doRedo;
-  $("#btnHelp").onclick = () => $("#helpModal").classList.remove("hidden");
-  $("#btnCloseHelp").onclick = $("#btnHelpOk").onclick = () => $("#helpModal").classList.add("hidden");
-  $("#btnCloseDone").onclick = $("#btnDoneOk").onclick = () => $("#doneModal").classList.add("hidden");
+
+  // Compact topbar Project dropdown menu (prevents narrow-viewport clipping)
+  const projMenuBtn = $("#btnProjectMenu"), projMenuPop = $("#projectMenuPop");
+  const closeProjMenu = () => { projMenuPop.classList.add("hidden"); projMenuBtn.setAttribute("aria-expanded", "false"); };
+  projMenuBtn.onclick = (e) => {
+    e.stopPropagation();
+    const open = projMenuPop.classList.toggle("hidden");
+    projMenuBtn.setAttribute("aria-expanded", String(!open));
+  };
+  projMenuPop.addEventListener("click", () => closeProjMenu());
+  document.addEventListener("click", (e) => { if (!e.target.closest("#projectMenuWrap")) closeProjMenu(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeProjMenu(); });
+
+  $("#btnHelp").onclick = () => $("#helpModal").showModal();
+  $("#btnCloseHelp").onclick = $("#btnHelpOk").onclick = () => $("#helpModal").close();
+  $("#btnCloseDone").onclick = $("#btnDoneOk").onclick = () => $("#doneModal").close();
   $("#btnDoneShowcase").onclick = exportShowcasePng;
   $("#btnResetAll").onclick = async () => {
     if (state.editCamera) toggleArtworkEditing();
@@ -2925,7 +3049,7 @@ function bindEvents() {
     state.imageSources = {};
     $("#vecControlsWrap")?.classList.add("hidden");
     state.spec = structuredClone(state.presets.default_spec);
-    $("#helpModal").classList.add("hidden");
+    if ($("#helpModal").open) $("#helpModal").close();
     state.styleGroup = "classic";
     await applyTemplate("classic_seg");
     gotoStep(1);
@@ -3021,7 +3145,7 @@ function bindEvents() {
   $("#btnToggleIconStack").onclick = () => {
     state.iconStackMode = !state.iconStackMode;
     $("#btnToggleIconStack").classList.toggle("active", state.iconStackMode);
-    $("#btnToggleIconStack").textContent = state.iconStackMode ? "✓ 叠放中" : "+ 叠放";
+    $("#btnToggleIconStack").textContent = state.iconStackMode ? "叠放已开" : "+ 叠放";
   };
   $("#btnCopyToOtherFace").onclick = () => {
     const other = state.activeFace === "front" ? "back" : "front";
@@ -3113,7 +3237,12 @@ function bindEvents() {
   // Text & QR
   $$("#txtModeBtns .pill-btn").forEach((b) => b.onclick = () => { state.txtMode = b.dataset.tm; $$("#txtModeBtns .pill-btn").forEach((x) => x.classList.toggle("active", x === b)); });
   $("#btnApplyText").onclick = async () => {
-    await addTextItem(state.activeFace, $("#txtGraphicInput").value, state.txtMode);
+    const face = getFace(state.activeFace);
+    const hadItems = face.items.some((x) => x.visible !== false);
+    const added = await addTextItem(state.activeFace, $("#txtGraphicInput").value, state.txtMode);
+    if (added && hadItems && !state.iconStackMode && state.txtMode === "straight") {
+      autoArrangeFace(state.activeFace);
+    }
     pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
   };
   $("#btnUpdateText").onclick = async () => {
@@ -3125,15 +3254,16 @@ function bindEvents() {
     $$("#qrStyleBtns .pill-btn").forEach((x) => x.classList.toggle("active", x === b));
     if (getFace(state.activeFace).items.some((x) => x.type === "qr")) {
       try { addQrItem(state.activeFace, $("#qrTextInput").value); pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40); }
-      catch (err) { toast(err.message); }
+      catch (err) { toast(friendlyError(err, "二维码生成失败"), 3200); }
     }
   });
   $("#btnApplyQr").onclick = () => {
     try {
-      addQrItem(state.activeFace, $("#qrTextInput").value);
+      const { replacedOthers, scan } = addQrItem(state.activeFace, $("#qrTextInput").value);
       pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
-      toast("已添加二维码");
-    } catch (err) { toast(err.message); }
+      if (scan && !scan.ok) toast(`二维码已添加，注意：${scan.reasons[0]}`, 3400);
+      else toast(replacedOthers ? "已替换为二维码以确保可扫（Ctrl+Z 可恢复原图案）" : "已添加二维码，扫码校验通过", 2800);
+    } catch (err) { toast(friendlyError(err, "二维码生成失败"), 3200); }
   };
 
   // Step 4 print settings
@@ -3184,7 +3314,9 @@ function bindEvents() {
     btn.textContent = "正在打包各盘…";
     try {
       const {blob,filename} = await apiDownload("export/plate-3mf", {
-        all_plates:true, chips:mixedChips(), recipe_json: {...designRecipe(true),plateQueue:[]}
+        all_plates:true, chips:mixedChips(),
+        thumbnail_png_b64: captureThumbnailPngB64(),
+        recipe_json: {...designRecipe(true),plateQueue:[]}
       },"chip_plates.zip");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = filename; a.click();
@@ -3201,7 +3333,7 @@ function bindEvents() {
         if (!state.mixedPlate || arranging || batchSizes.length>1) return;
       }
       const chips = selectedChips();
-      const { blob, filename } = await apiDownload("export/plate-3mf", { chips, printer_profile: "elegoo_cc", recipe_json: { ...designRecipe(true), plateQueue: chips } }, `chip_mix_${state.plateQueue.length}pcs.3mf`);
+      const { blob, filename } = await apiDownload("export/plate-3mf", { chips, printer_profile: "elegoo_cc", thumbnail_png_b64: captureThumbnailPngB64(), recipe_json: { ...designRecipe(true), plateQueue: chips } }, `chip_mix_${state.plateQueue.length}pcs.3mf`);
       const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = plateFilename(filename); a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1500);
       toast("已导出混排 .3MF");
@@ -3468,7 +3600,8 @@ function bindLibrary() {
           currentProject = projects ? t : null;
           state.activeFace = "front";
           pushHistory(); syncAllUI(); gotoStep(1); set3DCam("iso"); scheduleRegenerate(0);
-          $("#saveProject").textContent = "保存";
+          const saveLbl = $("#saveProject span");
+          if (saveLbl) saveLbl.textContent = "保存项目";
         } else {
           state.styleGroup = templateGroup(t.id);
           currentProject = null;
@@ -3481,8 +3614,9 @@ function bindLibrary() {
         const fav = document.createElement("button");
         fav.className = "favorite";
         fav.setAttribute("aria-label", "收藏 " + t.name);
-        fav.setAttribute("aria-pressed", favorites.has(t.id));
-        fav.textContent = favorites.has(t.id) ? "★" : "☆";
+        const isFav = favorites.has(t.id);
+        fav.setAttribute("aria-pressed", isFav);
+        fav.innerHTML = `<svg viewBox="0 0 24 24" fill="${isFav ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12 2.8 14.9 8.7 21.4 9.6 16.7 14.2 17.8 20.7 12 17.6 6.2 20.7 7.3 14.2 2.6 9.6 9.1 8.7 12 2.8"/></svg>`;
         fav.onclick = () => {
           if (favorites.has(t.id)) favorites.delete(t.id); else favorites.add(t.id);
           localStorage.setItem("chip-favorites", JSON.stringify([...favorites]));
@@ -3553,11 +3687,38 @@ function bindLibrary() {
 function bindTray() {
   const dialog = $("#trayDialog"), canvas = $("#trayCanvas"), labels = $("#trayLabels");
   const count = $("#trayCount"), capacity = $("#trayCapacity"), stats = $("#trayStats");
-  const download = $("#downloadTray"), kit = $("#downloadBox");
+  const fitSel = $("#trayFit"), colorSel = $("#trayColor");
+  const download = $("#downloadTray"), kit = $("#downloadBox"), fitRingBtn = $("#downloadFitRing");
   let viewer, seq = 0, timer;
   for (let i = 1; i <= 20; i++) capacity.add(new Option(i + " 枚", i));
   const part = $("#trayPart"), stack = $("#trayStack");
-  const body = () => ({ spec: state.spec, tray: { ...state.tray, lid: part.value === "lid" } });
+  const body = () => ({ spec: state.spec, tray: { ...state.tray, lid: part.value === "lid", fit: fitSel.value, color: colorSel.value } });
+  function populateTrayColors() {
+    const cur = state.tray.color || "#326C65";
+    colorSel.replaceChildren();
+    const opts = [["#326C65", "牌桌深绿（默认）"]];
+    for (const hex of [...new Set(state.spec.palette || [])]) {
+      if (!opts.some(([h]) => h.toUpperCase() === hex.toUpperCase())) opts.push([hex, swatchName(hex)]);
+    }
+    for (const [hex, name] of opts) colorSel.add(new Option(name, hex));
+    colorSel.value = opts.some(([h]) => h === cur) ? cur : "#326C65";
+  }
+  function captureTrayThumbB64() {
+    try {
+      viewer?.render();
+      const off = document.createElement("canvas");
+      off.width = 512; off.height = 512;
+      const ctx = off.getContext("2d");
+      const bg = ctx.createRadialGradient(256, 236, 40, 256, 256, 360);
+      bg.addColorStop(0, "#FFFFFF"); bg.addColorStop(1, "#E5E0D5");
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, 512, 512);
+      const cw = canvas.width || 512, ch = canvas.height || 512;
+      const sc = Math.min(440 / cw, 440 / ch);
+      const dw = cw * sc, dh = ch * sc;
+      ctx.drawImage(canvas, (512 - dw) * 0.5, (512 - dh) * 0.5, dw, dh);
+      return off.toDataURL("image/png");
+    } catch { return null; }
+  }
   function drawFields() {
     labels.replaceChildren();
     labels.style.gridTemplateColumns = "repeat(" + (count.value === "4" ? 2 : Math.min(3, +count.value)) + ",1fr)";
@@ -3572,16 +3733,16 @@ function bindTray() {
   function refresh() {
     const request = ++seq;
     clearTimeout(timer);
-    kit.disabled = download.disabled = true;
+    kit.disabled = download.disabled = fitRingBtn.disabled = true;
     $("#trayTotal").textContent = count.value + " 排 × " + capacity.value + " 枚 · 共 " + count.value*capacity.value + " 枚";
-    $("#trayCaption").textContent = part.value === "loaded" ? "分色示意 · 筹码不随盒子导出" : part.value === "lid" ? "套盖无卡扣 · 顶面朝下打印" : "双端取筹口 · 正面凹刻面值";
+    $("#trayCaption").textContent = part.value === "loaded" ? "分色示意 · 筹码不随盒子导出" : part.value === "lid" ? "顶面朝下免支撑 · 含 0.35 mm 防粘口导角" : "双端取筹口 · 正面凹刻面值";
     $("#saveTray").disabled = true;
     const values = Array.from(labels.children, x => x.value.trim());
     if (values.some(x => !/^\d{1,4}$/.test(x))) {
       stats.textContent = "每格请输入 1 至 4 位数字。"; return;
     }
-    download.textContent = part.value === "lid" ? "仅下载上盖 3MF" : "仅下载底座 3MF";
-    state.tray = { labels: values, capacity: +capacity.value, stack: stack.value };
+    download.textContent = part.value === "lid" ? "仅下载上盖" : "仅下载底座";
+    state.tray = { labels: values, capacity: +capacity.value, stack: stack.value, fit: fitSel.value, color: colorSel.value };
     pushHistory();
     stats.textContent = "正在生成收纳盒…";
     timer = setTimeout(async () => {
@@ -3622,10 +3783,10 @@ function bindTray() {
         stack.placeholder = "自动 · " + (st.chip_mm[1]*state.tray.capacity).toFixed(1) + " mm";
         stats.textContent = (st.lug ? "挂耳朝上 · " : "") + "槽长 " + st.span + " mm（含 1.2 mm 余量）\n" +
           (part.value === "lid" ? "上盖 " : "底座 ") + st.bbox_mm.join(" × ") + " mm\n" +
-          "合盖高 " + st.closed_height + " mm · 套入 10 mm";
-        kit.disabled = download.disabled = false;
+          "合盖高 " + st.closed_height + " mm · 盖口单边间隙 " + (st.clearance_mm ?? 0.25) + " mm";
+        kit.disabled = download.disabled = fitRingBtn.disabled = false;
         $("#saveTray").disabled = false;
-      } catch (err) { if (request === seq) stats.textContent = err.message; }
+      } catch (err) { if (request === seq) stats.textContent = friendlyError(err, "收纳盒生成失败"); }
     }, 160);
   }
   $("#openTray").onclick = () => {
@@ -3635,6 +3796,8 @@ function bindTray() {
     part.options[1].text = state.spec.outline && state.spec.outline !== "circle" ? "平底分格座" : "弧槽底座";
     capacity.value = state.tray.capacity;
     stack.value = state.tray.stack || "";
+    fitSel.value = state.tray.fit || "standard";
+    populateTrayColors();
     part.value = "loaded";
     drawFields();
     dialog.showModal();
@@ -3642,22 +3805,24 @@ function bindTray() {
     refresh();
   };
   count.onchange = () => { drawFields(); refresh(); };
-  labels.oninput = stack.oninput = part.onchange = refresh;
+  labels.oninput = stack.oninput = part.onchange = fitSel.onchange = colorSel.onchange = refresh;
   capacity.onchange = () => { stack.value = ""; refresh(); };
   dialog.onclose = () => { clearTimeout(timer); seq++; };
   $("#saveTray").onclick = () => { dialog.close(); $("#saveProject").click(); };
-  download.onclick = kit.onclick = async e => {
-    kit.disabled = download.disabled = true;
+  download.onclick = kit.onclick = fitRingBtn.onclick = async e => {
+    kit.disabled = download.disabled = fitRingBtn.disabled = true;
     const request = seq;
     try {
       const payload = body();
       payload.tray.set = e.currentTarget === kit;
-      const file = await apiDownload("export/tray-3mf", { ...payload, recipe_json: designRecipe() }, payload.tray.set ? "chip_box.zip" : "tray.3mf");
+      payload.tray.test_ring = e.currentTarget === fitRingBtn;
+      const defName = payload.tray.set ? "chip_box.zip" : payload.tray.test_ring ? "fit_test_ring.3mf" : "tray.3mf";
+      const file = await apiDownload("export/tray-3mf", { ...payload, thumbnail_png_b64: captureTrayThumbB64(), recipe_json: designRecipe() }, defName);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(file.blob); a.download = file.filename; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    } catch (err) { stats.textContent = err.message; }
-    finally { if (request === seq) kit.disabled = download.disabled = false; }
+    } catch (err) { stats.textContent = friendlyError(err, "导出失败"); }
+    finally { if (request === seq) kit.disabled = download.disabled = fitRingBtn.disabled = false; }
   };
 }
 

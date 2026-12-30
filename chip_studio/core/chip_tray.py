@@ -1,4 +1,5 @@
-"""Half-round chip racks with removable covers and engraved denomination labels."""
+"""Half-round chip racks with removable covers, calibrated lid tolerances, and engraved labels."""
+import base64
 import io
 import zipfile
 
@@ -13,12 +14,14 @@ from core.exporter_3mf import mesh_to_3mf_bytes
 
 # Seven-segment numerals keep the local and browser versions font-independent.
 DIGITS = ("abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg")
+FIT_CLEARANCES = {"tight": 0.15, "standard": 0.25, "loose": 0.38}
 
 
-def _label(value, x, y):
+def _label(value, x, y, scale=1.0):
     strokes = []
+    s = float(scale)
     for i, char in enumerate(str(value)):
-        cx = x + (i - (len(str(value)) - 1) / 2) * 4.4
+        cx = x + (i - (len(str(value)) - 1) / 2) * 4.4 * s
         segments = {
             "a": (-1.3, 2.4, 1.3, 2.4), "g": (-1.3, 0, 1.3, 0), "d": (-1.3, -2.4, 1.3, -2.4),
             "b": (1.3, 0, 1.3, 2.4), "c": (1.3, -2.4, 1.3, 0),
@@ -26,7 +29,7 @@ def _label(value, x, y):
         }
         for key in DIGITS[int(char)]:
             a, b, c, d = segments[key]
-            strokes.append(box(cx + a - .45, y + b - .45, cx + c + .45, y + d + .45))
+            strokes.append(box(cx + (a - .45) * s, y + (b - .45) * s, cx + (c + .45) * s, y + (d + .45) * s))
     return unary_union(strokes)
 
 
@@ -70,21 +73,40 @@ def generate_tray(body):
     depth = span + 2*wall
     flat = spec.get("outline", "circle") != "circle"
     height = (float(spec.get("diameter_mm", 40))/2 + 1.8 if flat else r) + 2
-    lid = opts.get("lid", False)
-    if width + 5 > 224:
+    lid = bool(opts.get("lid", False))
+    test_ring = bool(opts.get("test_ring", False))
+    fit = str(opts.get("fit") or "standard").lower()
+    if fit not in FIT_CLEARANCES:
+        fit = "standard"
+    clearance = FIT_CLEARANCES[fit]
+    lid_extra = round(2 * (wall + clearance), 2)
+    if width + lid_extra > 224:
         raise ValueError("含盖宽度超过 224 mm，请减少排数")
     closed_height = round(2 + length + 1.6 + 2, 2)
     xs = [(i-(len(labels)-1)/2)*pitch for i in range(len(labels))]
-    if lid:
-        # Print upside down. The skirt overlaps the end walls by 10 mm.
-        height = closed_height - height + 10
-        width += 5
-        depth += 5
+    if test_ring:
+        # 10mm quick-print tolerance test collar (exact mating skirt + 0.35mm anti-elephant-foot lead-in).
+        height = 10.0
+        width = round(width + lid_extra, 2)
+        depth = round(depth + lid_extra, 2)
         outer = box(-width/2, -depth/2, width/2, depth/2).buffer(-2).buffer(2)
-        shoulder = outer.difference(outer.buffer(-2.9))
+        skirt = outer.difference(outer.buffer(-wall))
+        mouth = outer.difference(outer.buffer(-(wall - 0.35)))
+        layers = _tier(skirt, mouth, 0, 8.8, True)
+        layers += _tier(mouth, None, 8.8, height, False)
+    elif lid:
+        # Print upside down. Calibrated clearance skirt overlaps end walls by 10 mm with 0.35mm mouth lead-in.
+        height = round(closed_height - height + 10, 2)
+        width = round(width + lid_extra, 2)
+        depth = round(depth + lid_extra, 2)
+        outer = box(-width/2, -depth/2, width/2, depth/2).buffer(-2).buffer(2)
+        shoulder = outer.difference(outer.buffer(-(wall + 0.9)))
+        skirt = outer.difference(outer.buffer(-wall))
+        mouth = outer.difference(outer.buffer(-(wall - 0.35)))
         layers = _tier(outer, shoulder, 0, 2, True)
-        layers += _tier(shoulder, outer.difference(outer.buffer(-2)), 2, height-10, False)
-        layers += _tier(outer.difference(outer.buffer(-2)), None, height-10, height, False)
+        layers += _tier(shoulder, skirt, 2, height - 10, False)
+        layers += _tier(skirt, mouth, height - 10, height - 1.2, False)
+        layers += _tier(mouth, None, height - 1.2, height, False)
     else:
         block = box(-width/2, 0, width/2, height)
         grooves = unary_union([box(x-r, 2, x+r, height+1) if flat else
@@ -94,7 +116,10 @@ def generate_tray(body):
         # Leave a solid sill below each thumb scoop, clear of the engraving.
         scoop = min(11, height-10, r*.65)
         end = end.difference(unary_union([Point(x, height).buffer(scoop, resolution=32) for x in xs]))
-        text = unary_union([_label(label, x, 5) for label, x in zip(labels, xs)])
+        sill_h = max(9.0, height - scoop)
+        lbl_scale = 1.22 if (flat and pitch >= 48 and sill_h >= 11.5) else 1.0
+        lbl_y = round(min(6.4, max(4.8, sill_h * 0.48)), 2) if lbl_scale > 1.0 else 5.0
+        text = unary_union([_label(label, x, lbl_y, scale=lbl_scale) for label, x in zip(labels, xs)])
         # Extrude the XZ section along the row, with a closed wall at each end.
         layers = []
         for front in (False, True):
@@ -118,11 +143,13 @@ def generate_tray(body):
     tris = idx.reshape(-1)[t]
     name = "ScoreTray"
     parts = {name: (verts, tris)}
-    colors = {name: "#326C65"}
+    tray_color = str(opts.get("color") or "#326C65")
+    colors = {name: tray_color}
     stats = dict(bbox_mm=[round(width, 2), round(depth, 2), round(height, 2)],
                  closed_height=closed_height, span=span, chip_mm=[diameter, round(thick, 3)],
-                 lug=spec.get("hole_style") == "outer_lug", capacity=count * len(labels))
-    if opts.get("preview") and not lid:
+                 lug=spec.get("hole_style") == "outer_lug", capacity=count * len(labels),
+                 fit=fit, clearance_mm=clearance)
+    if opts.get("preview") and not lid and not test_ring:
         # Send one upright silhouette. Repeat it locally, never in the print file.
         outline, hole, _, _ = build_chip_outline(float(spec.get("diameter_mm", 40))/2,
             spec.get("hole_style", "none"), float(spec.get("hole_diameter_mm", 3.6)),
@@ -149,11 +176,13 @@ def generate_tray(body):
 
 
 def export_tray(body):
+    thumb_b64 = body.get("thumbnail_png_b64")
+    thumb_bytes = base64.b64decode(thumb_b64.split(",")[-1]) if isinstance(thumb_b64, str) and thumb_b64 else None
     if body["tray"].get("set"):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:
             for lid in (False, True):
-                archive.writestr(*export_tray(dict(body, tray=dict(body["tray"], lid=lid, set=False))))
+                archive.writestr(*export_tray(dict(body, tray=dict(body["tray"], lid=lid, set=False, test_ring=False))))
         return "chip_box_{}x{}.zip".format(len(body["tray"]["labels"]), body["tray"]["capacity"]), data.getvalue()
     result = generate_tray(dict(body, tray=dict(body["tray"], preview=False)))
     v, t = result["parts"]["ScoreTray"]
@@ -162,6 +191,10 @@ def export_tray(body):
                    filament_color=result["part_colors"]["ScoreTray"], brim_type="no_brim", wall_loops=3,
                    sparse_infill_density="15%", ironing_type="no ironing")
     data = mesh_to_3mf_bytes(v, t, model_name="ScoreTray", parts=result["parts"],
-                             slicer_profile=profile, recipe_json=body.get("recipe_json"))
-    kind = "lid" if body["tray"].get("lid") else "tray"
+                             slicer_profile=profile, recipe_json=body.get("recipe_json"),
+                             thumbnail_png=thumb_bytes)
+    if body["tray"].get("test_ring"):
+        kind = "fit_test_ring"
+    else:
+        kind = "lid" if body["tray"].get("lid") else "tray"
     return f"{kind}_{len(body['tray']['labels'])}x{body['tray']['capacity']}.3mf", data

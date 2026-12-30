@@ -80,13 +80,13 @@ const scenes = {
 const editions=[];
 function add(group,id,name,colors,rim,rimCount,art,ring="none") {
   editions.push({id:"art_"+id,name,group,art,rim,rimCount,ring,edgeProfile:"round",rimWidth:4.3,
-    colors:[...new Set(colors.split(" ").map(x=>"#"+x))],slots:{base:0,core:1,rim_a:1,rim_b:group==="赌场面值"?0:2,inner_ring:group==="赌场面值"?2:3}});
+    colors:[...new Set(colors.split(" ").map(x=>"#"+x))],slots:{base:0,core:1,rim_a:1,rim_b:group==="经典分值"?0:2,inner_ring:group==="经典分值"?2:3}});
 }
 for(const [value,title,color,rim,n] of [
   ["1","深海蓝","214882","segments",8],["5","绯红","AE2734","five_band",5],
   ["25","翡翠绿","106646","double_ring",8],["100","曜石黑","20212A","segments",12],
   ["500","紫罗兰","633C89","double_ring",6],["1000","赤陶橙","A74619","five_band",5]]) {
-  add("赌场面值",value,title+" · "+value,"FFF6E1 "+color+" BA8734 BA8734",rim,n,casino(value),"dots");
+  add("经典分值",value,title+" · "+value,"FFF6E1 "+color+" BA8734 BA8734",rim,n,casino(value),"dots");
 }
 for (const [id,name,palette,rim] of [
   ["ridge","雪峰落日","FFEBBD 19405A EA633E FFFFF4","double_ring"],

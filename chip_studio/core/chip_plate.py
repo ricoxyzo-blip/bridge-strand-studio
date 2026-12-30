@@ -1,5 +1,6 @@
 """Pack mixed chip designs and merge shared filament colors per plate."""
 from __future__ import annotations
+import base64
 import json
 import io
 import zipfile
@@ -194,6 +195,8 @@ def generate_mixed_plate(
 def export_mix_zip(body):
     """One file per distinct plate, with a manifest of the required repeats."""
     chips = body["chips"]
+    thumb_b64 = body.get("thumbnail_png_b64")
+    thumb_bytes = base64.b64decode(thumb_b64.split(",")[-1]) if isinstance(thumb_b64, str) and thumb_b64 else None
     plans = generate_mixed_plate(chips, preview_batch=True)["stats"]["mix_runs"]
     buf = io.BytesIO()
     manifest = []
@@ -206,7 +209,8 @@ def export_mix_zip(body):
             recipe = dict(body.get("recipe_json") or {}, mixed=True, plateQueue=group)
             data = mesh_to_3mf_bytes(res["verts"], res["tris"], parts=res["parts"],
                 model_name=f"ChipStudio_Plate_{number}", slicer_profile=res["slicer_profile"],
-                part_colors=res["part_colors"], multicolor=len(res["parts"])>1, recipe_json=recipe)
+                part_colors=res["part_colors"], multicolor=len(res["parts"])>1,
+                recipe_json=recipe, thumbnail_png=thumb_bytes)
             archive.writestr(filename, data)
             items = "、".join(f"{i+1}号 {chips[i].get('mix_name','')} × {n}" for i,n in plan["items"])
             manifest.append(f"{filename}   打印 {plan['repeat']} 次；每盘 {items}")

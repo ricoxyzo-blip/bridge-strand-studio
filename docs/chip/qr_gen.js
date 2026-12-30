@@ -526,6 +526,8 @@ export function qrToVectorPaths(text, boxSizeMm = 17.5, ecc = "M", quietModules 
 
   return {
     paths,
+    grid: qr.grid,
+    quietModules,
     qrSize: qr.size,
     version: qr.version,
     ecc: qr.ecc,

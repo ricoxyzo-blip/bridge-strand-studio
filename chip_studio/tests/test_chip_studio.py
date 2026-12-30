@@ -355,7 +355,17 @@ def main():
     lid = generate_tray(dict(body, tray=dict(body["tray"], lid=True)))
     w, d, h = tray["stats"]["bbox_mm"]
     assert tray["stats"]["span"] == 61.2
-    assert lid["stats"]["bbox_mm"] == [w+5, d+5, round(45.6-h+10, 2)]
+    assert lid["stats"]["bbox_mm"] == [round(w+4.5, 2), round(d+4.5, 2), round(45.6-h+10, 2)]
+    assert lid["stats"]["clearance_mm"] == 0.25
+    # Verify tight / loose tolerances & 5-minute fit test ring watertight manifold
+    for fit_name, exp_clr in (("tight", 0.15), ("standard", 0.25), ("loose", 0.38)):
+        ring = generate_tray(dict(body, tray=dict(body["tray"], test_ring=True, fit=fit_name)))
+        assert ring["stats"]["clearance_mm"] == exp_clr and ring["stats"]["bbox_mm"][2] == 10.0
+        rv, rt = ring["parts"]["ScoreTray"]
+        re = rt[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+        _, rc = np.unique(np.sort(re), axis=0, return_counts=True)
+        assert np.all(rc == 2), f"Fit test ring non-manifold for {fit_name}"
+        assert set(map(tuple, re)) == set(map(tuple, re[:, ::-1]))
     assert len(tray["stats"]["xs"]) == 5 and tray["stats"]["spacing"] == 3
     assert set(tray["parts"]) == {"ScoreTray", "Sample", "Badges"}
     _, data = export_tray(body)
@@ -365,6 +375,7 @@ def main():
             with zipfile.ZipFile(io.BytesIO(kit.read(name))) as part:
                 model = ET.fromstring(part.read("3D/3dmodel.model"))
                 assert len(model.findall(".//{*}mesh")) == 1
+                assert "metadata/thumbnail" in part.read("_rels/.rels").decode("utf-8")
 
     # 5) Regression: Pyodide Shapely 2.0.7 fallback (exact Earcut) & self-intersecting contours
     print("5) Testing Pyodide Earcut fallback (no CDT) & self-intersecting contour repair...")
@@ -400,6 +411,25 @@ def main():
     finally:
         if orig_cdt is not None:
             setattr(_cg.shapely, "constrained_delaunay_triangles", orig_cdt)
+
+    # 6) Verify Stage 1 3MF quality gates: light-before-dark slot order, asymmetric flush matrix, _rels thumbnail
+    print("6) Testing 3MF light-before-dark ordering, asymmetric flush matrix, and thumbnail rels...")
+    res_bw = generate_chip_model({
+        "palette": ["#1F2227", "#F4F2EC"],
+        "slot_map": {"base": 0, "core": 0, "rim_a": 0, "rim_b": 1, "inner_ring": 1},
+    })
+    mf_bw = mesh_to_3mf_bytes(
+        res_bw["verts"], res_bw["tris"], parts=res_bw["parts"], part_colors=res_bw["part_colors"],
+        multicolor=True, slicer_profile=res_bw["slicer_profile"],
+    )
+    with zipfile.ZipFile(io.BytesIO(mf_bw)) as z:
+        assert "metadata/thumbnail" in z.read("_rels/.rels").decode("utf-8")
+        assert "Metadata/plate_1.png" in z.namelist()
+        cfg_bw = json.loads(z.read("Metadata/project_settings.config"))
+        assert cfg_bw["filament_colour"] == ["#F4F2EC", "#1F2227"], cfg_bw["filament_colour"]
+        fm = [int(x) for x in cfg_bw["flush_volumes_matrix"]]
+        assert fm[0] == 0 and fm[3] == 0 and fm[1] < 240 and fm[2] >= 500, fm
+    print("   PASS: 3MF light-before-dark, asymmetric flush matrix & Explorer thumbnail rels")
 
     print("ALL TESTS PASSED!")
 

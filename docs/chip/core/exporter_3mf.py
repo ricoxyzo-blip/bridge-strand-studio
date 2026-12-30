@@ -30,6 +30,13 @@ RELS_XML = """<?xml version="1.0" encoding="UTF-8"?>
 </Relationships>
 """
 
+RELS_WITH_THUMB_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+ <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+ <Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>
+</Relationships>
+"""
+
 
 PART_DISPLAY_NAMES = {
     "inner_mask": "Inner Mask (面托)",
@@ -109,6 +116,40 @@ def _normalize_hex_color(color: Optional[str], default: str = "#FFFFFF") -> str:
     if len(c) != 7 or any(ch not in "0123456789ABCDEF" for ch in c[1:]):
         return default
     return c
+
+
+def _color_luminance(hex_color: str) -> float:
+    c = _normalize_hex_color(hex_color, "#FFFFFF")
+    vals = []
+    for i in (1, 3, 5):
+        v = int(c[i:i + 2], 16) / 255.0
+        vals.append(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2]
+
+
+def _compute_flush_matrix(colors: List[str]) -> List[str]:
+    """
+    Luminance-aware asymmetric purge volumes (mm^3):
+    - Light -> Dark needs less purge (~160-220 mm^3), saving filament.
+    - Dark -> Light (e.g. Black -> White/Yellow) gets 480-680 mm^3 to prevent pigment bleed on flat inlays.
+    """
+    lums = [_color_luminance(c) for c in colors]
+    n = len(colors)
+    out: List[str] = []
+    for r in range(n):
+        for c in range(n):
+            if r == c:
+                out.append("0")
+            else:
+                delta = lums[c] - lums[r]  # positive means dark -> light
+                if delta > 0.12:
+                    vol = int(round(360 + min(1.0, delta) * 320))
+                elif delta < -0.12:
+                    vol = int(round(max(150, 220 + delta * 80)))
+                else:
+                    vol = 280
+                out.append(str(vol))
+    return out
 
 
 def _append_mesh_xml(lines: List[str], verts: np.ndarray, tris: np.ndarray, shift_xy_z: Tuple[float, float, float]) -> None:
@@ -302,7 +343,7 @@ def _build_project_settings(
         if "filament_map" in cfg:
             cfg["filament_map"] = ["1"] * n_fil
         if "flush_volumes_matrix" in cfg:
-            cfg["flush_volumes_matrix"] = ["0" if r == c else "280" for r in range(n_fil) for c in range(n_fil)]
+            cfg["flush_volumes_matrix"] = _compute_flush_matrix(colors)
         if "flush_volumes_vector" in cfg:
             cfg["flush_volumes_vector"] = ["140"] * (2 * n_fil)
 
@@ -484,7 +525,7 @@ def _render_3mf_thumbnail_png(
     cx, cy = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax)
     scale = size / span
 
-    img = Image.new("RGBA", (size, size), (15, 59, 48, 255))
+    img = Image.new("RGBA", (size, size), (243, 239, 230, 255))
     draw = ImageDraw.Draw(img)
     # Sort so top-most Z parts draw last
     for pname, pv, pt in parts:
@@ -567,7 +608,6 @@ def mesh_to_3mf_bytes(
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         z.writestr("[Content_Types].xml", CONTENT_TYPES_XML)
-        z.writestr("_rels/.rels", RELS_XML)
         if valid_parts:
             filament_palette: List[str] = []
             part_entries: List[Tuple[int, str, np.ndarray, np.ndarray, Optional[int]]] = []
@@ -576,13 +616,19 @@ def mesh_to_3mf_bytes(
             total_faces = 0
 
             if multicolor:
-                color_to_idx: Dict[str, int] = {}
+                # Order filament slots light-before-dark so first-layer fine light text/QR prints
+                # crisply against the PEI plate before dark backgrounds squish against it.
+                seen_cols: List[str] = []
+                for pname, _, _ in valid_parts:
+                    raw_col = part_colors.get(pname) if part_colors else None
+                    norm_col = _normalize_hex_color(raw_col, default=default_color)
+                    if norm_col not in seen_cols:
+                        seen_cols.append(norm_col)
+                filament_palette = sorted(seen_cols, key=lambda c: -_color_luminance(c))
+                color_to_idx: Dict[str, int] = {c: i for i, c in enumerate(filament_palette)}
                 for idx, (pname, pv, pt) in enumerate(valid_parts):
                     raw_col = part_colors.get(pname) if part_colors else None
                     norm_col = _normalize_hex_color(raw_col, default=default_color)
-                    if norm_col not in color_to_idx:
-                        color_to_idx[norm_col] = len(filament_palette)
-                        filament_palette.append(norm_col)
                     pindex = color_to_idx[norm_col]
                     obj_id = idx + 2  # id="1" reserved for <basematerials>
                     disp_name = _display_part_name(pname)
@@ -604,6 +650,8 @@ def mesh_to_3mf_bytes(
                     total_faces += len(pt)
                 asm_id = len(valid_parts) + 1
 
+            thumb = thumbnail_png or _render_3mf_thumbnail_png(valid_parts, part_colors, size=512)
+            z.writestr("_rels/.rels", RELS_WITH_THUMB_XML if thumb else RELS_XML)
             z.writestr(
                 "3D/3dmodel.model",
                 _build_multipart_3dmodel_xml(
@@ -655,7 +703,6 @@ def mesh_to_3mf_bytes(
                     f'{layers}  <mode value="{mode}"/>\n </plate>\n</custom_gcodes_per_layer>\n'
                 )
                 z.writestr("Metadata/custom_gcode_per_layer.xml", pause_xml)
-            thumb = thumbnail_png or _render_3mf_thumbnail_png(valid_parts, part_colors, size=512)
             if thumb:
                 z.writestr("Metadata/plate_1.png", thumb)
                 try:
@@ -669,6 +716,7 @@ def mesh_to_3mf_bytes(
             if recipe_json is not None:
                 z.writestr("Metadata/chip_studio_recipe.json", json.dumps(recipe_json, ensure_ascii=False))
         else:
+            z.writestr("_rels/.rels", RELS_XML)
             z.writestr(
                 "3D/3dmodel.model",
                 _build_3dmodel_xml(verts, tris, model_name, printer_profile=printer_profile),

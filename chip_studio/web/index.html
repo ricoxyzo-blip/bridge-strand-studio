@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>筹码工坊 · 多色桌游筹码与纪念币生成器</title>
   <link rel="icon" type="image/png" href="./logos/favicon.png?v=1" />
-  <link rel="stylesheet" href="./styles.css?v=38" />
+  <link rel="stylesheet" href="./styles.css?v=39" />
 </head>
 <body>
   <!-- Full-page drag & drop hint overlay -->
@@ -43,13 +43,32 @@
       <button class="icon-only-btn" id="btnRedo" type="button" title="重做 (Ctrl+Y)" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
       </button>
-      <button class="topbar-text-btn" id="btnResetAll" type="button" title="重置为默认设计（可按 Ctrl+Z 撤销）">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
-        <span>重置</span>
+      <div class="project-menu-wrap" id="projectMenuWrap">
+        <button class="topbar-text-btn" id="btnProjectMenu" type="button" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>项目</span>
+          <svg class="chev-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+        </button>
+        <div class="project-menu-pop hidden" id="projectMenuPop" role="menu">
+          <button class="menu-item-btn" id="saveProject" type="button" role="menuitem">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            <span>保存项目</span>
+          </button>
+          <button class="menu-item-btn" id="openProjects" type="button" role="menuitem">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>
+            <span>我的项目</span>
+          </button>
+          <div class="menu-sep"></div>
+          <button class="menu-item-btn danger" id="btnResetAll" type="button" role="menuitem" title="重置为默认设计（可按 Ctrl+Z 撤销）">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+            <span>重置设计</span>
+          </button>
+        </div>
+      </div>
+      <button class="topbar-text-btn" id="openTray" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l9-4 9 4-9 4-9-4z"/><path d="M3 8v8l9 4 9-4V8"/><path d="M12 12v8"/></svg>
+        <span>收纳盒</span>
       </button>
-      <button class="topbar-text-btn" id="openProjects" type="button">我的项目</button>
-      <button class="topbar-text-btn" id="saveProject" type="button">保存</button>
-      <button class="topbar-text-btn" id="openTray" type="button">收纳盒</button>
       <button class="icon-only-btn" id="btnHelp" type="button" title="使用说明">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2.1-2.4 3.5"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>
       </button>
@@ -125,7 +144,7 @@
       </div>
 
       <!-- Bottom-left tiny spec badge -->
-      <div class="stage-spec-badge" id="stageSpecBadge">40 × 3.0 mm · 省料边条</div>
+      <div class="stage-spec-badge" id="stageSpecBadge">40 × 3.0 mm · 整圈实心芯</div>
 
       <div id="viewTools">
         <span class="pip-spinner hidden" id="pipSpinner"></span>
@@ -249,8 +268,8 @@
             </button>
             <input type="file" id="imgFileInput" accept=".png,.jpg,.jpeg,.webp,.svg,.3mf,image/*" class="hidden" />
             <div class="good-bad-row">
-              <span class="gb-tag ok">✓ 扁平 Logo · 粗描边插画</span>
-              <span class="gb-tag bad">✗ 复杂照片 · 大面积渐变</span>
+              <span class="gb-tag ok"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>扁平 Logo · 粗描边插画</span>
+              <span class="gb-tag bad"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"/></svg>复杂照片 · 大面积渐变</span>
             </div>
             <div class="src-row-top sample-row-head">
               <span>12 款精选样图 · 点即印制</span>
@@ -324,7 +343,7 @@
                   <strong>分区配色</strong>
                   <span id="regionName"></span>
                   <button id="useSourceColor" class="link-btn" type="button">用原色</button>
-                  <input id="paintHex" aria-label="色区十六进制色值" maxlength="7" spellcheck="false" />
+                  <span id="imageColorCount" class="color-cap-badge"></span>
                 </div>
                 <div id="imageRegions" aria-label="选择图案色区"></div>
                 <div id="imageColors" aria-label="为选中色区换色"></div>
@@ -412,9 +431,10 @@
       <section class="step-pane hidden" id="stepPane4">
         <div class="pane-head">
           <h2>准备打印</h2>
-          <p>已默认开启 100% 实心与顶面熨平</p>
+          <p>已默认开启 100% 实心、浅色先打与顶面熨平</p>
         </div>
 
+        <div class="step4-scroll">
         <div class="form-grid">
           <div class="form-row">
             <span class="field-label">打印机</span>
@@ -500,6 +520,7 @@
 
         <div id="exportWarnings" class="hidden" role="alert"></div>
         <div id="issueDetails" class="hidden"></div>
+        </div>
         <div class="pane-foot col">
           <button class="btn-primary full lg" id="btnDownload3MF" type="button">下载打印文件 (.3MF)</button>
           <div class="sub-export-links">
@@ -533,51 +554,41 @@
     </div>
   </div>
 
-  <!-- Post-Export Completion Modal -->
-  <div class="modal-backdrop hidden" id="doneModal">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>已开始下载</h3>
-        <button class="modal-close" id="btnCloseDone" type="button">×</button>
-      </div>
-      <div class="modal-body">
-        <div class="done-file" id="doneFileName">chip_40mm_eco.3mf</div>
-        <div id="doneWarning"></div>
-        <ol class="done-steps" id="doneStepsList">
-          <li>用 ElegooSlicer 或 OrcaSlicer 打开这个文件</li>
-          <li>确认软件里的耗材颜色顺序与下方一致</li>
-          <li>切片后检查图案细节和换色顺序，再开始打印</li>
-        </ol>
-        <div class="done-colors" id="doneColorsRow"></div>
-      </div>
-      <div class="modal-foot">
-        <button class="btn-secondary" id="btnDoneShowcase" type="button">下载展示图</button>
-        <button class="btn-primary" id="btnDoneOk" type="button">完成</button>
-      </div>
+  <!-- Post-Export Completion Dialog -->
+  <dialog class="studio-dialog modal-compact" id="doneModal" aria-labelledby="doneTitle">
+    <header><h2 id="doneTitle">已开始下载</h2><button class="modal-close" id="btnCloseDone" type="button" aria-label="关闭">×</button></header>
+    <div class="modal-body">
+      <div class="done-file" id="doneFileName">chip_40mm_eco.3mf</div>
+      <div id="doneWarning"></div>
+      <ol class="done-steps" id="doneStepsList">
+        <li>用 ElegooSlicer 或 OrcaSlicer 打开这个文件</li>
+        <li>按下方浅色优先顺序核对耗材（已自动加大深转浅冲料防串色）</li>
+        <li>切片预览确认首层文字与换色顺序后开始打印</li>
+      </ol>
+      <div class="done-colors" id="doneColorsRow"></div>
     </div>
-  </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" id="btnDoneShowcase" type="button">下载展示图</button>
+      <button class="btn-primary" id="btnDoneOk" type="button">完成</button>
+    </div>
+  </dialog>
 
-  <!-- Help Modal -->
-  <div class="modal-backdrop hidden" id="helpModal">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>快速上手</h3>
-        <button class="modal-close" id="btnCloseHelp" type="button">×</button>
-      </div>
-      <div class="modal-body">
-        <ol class="done-steps">
-          <li><strong>选款式</strong>　经典款和主题款会替换两面设计。「只换边框」保留你的图案和配色。</li>
-          <li><strong>放图案</strong>　点击上传、拖入或按 Ctrl + V 粘贴图片。用「适应版面」居中缩放，点击「调整图案」后拖动图案，拉四角调大小，点色区换色。「完成」返回查看模型。</li>
-          <li><strong>配颜色</strong>　分区配色只改选中的色区，可输入六位色值。底栏换色会一起修改所有使用该色的部位。</li>
-          <li><strong>去打印</strong>：选数量和夹层（NFC / 磁铁 / 1元硬币），下载 .3MF</li>
-        </ol>
-        <p class="help-hint">快捷键：<code>Ctrl+Z</code> 撤销 · <code>Ctrl+Y</code> 重做 · <code>方向键</code> 微调 · <code>Delete</code> 删除。把导出的 .3MF 拖回页面即可继续改。</p>
-      </div>
-      <div class="modal-foot">
-        <button class="btn-primary" id="btnHelpOk" type="button">知道了</button>
-      </div>
+  <!-- Help Dialog -->
+  <dialog class="studio-dialog modal-compact" id="helpModal" aria-labelledby="helpTitle">
+    <header><h2 id="helpTitle">快速上手</h2><button class="modal-close" id="btnCloseHelp" type="button" aria-label="关闭">×</button></header>
+    <div class="modal-body">
+      <ol class="done-steps">
+        <li><strong>选款式</strong>　精选、经典款和主题款会替换两面设计；「只换边框」保留现有图案和配色。</li>
+        <li><strong>放图案</strong>　支持选图标、传图/拖入/Ctrl + V 粘贴、输入文字或二维码；点「调整图案」可拖动、缩放和换色，点「排整齐」自动居中对齐。</li>
+        <li><strong>配颜色</strong>　点模型即可定位对应部位；底部全局配色会同步更新所有使用该耗材的部位。</li>
+        <li><strong>去打印</strong>　选数量、混排和夹层（NFC / 磁铁 / 1 元硬币），直接下载带切片参数的 .3MF。</li>
+      </ol>
+      <p class="help-hint">快捷键：<code>Ctrl+Z</code> 撤销 · <code>Ctrl+Y</code> 重做 · <code>方向键</code> 微调 · <code>Delete</code> 删除 · <code>Esc</code> 关闭弹窗。把导出的 .3MF 拖回页面即可继续编辑。</p>
     </div>
-  </div>
+    <div class="modal-foot">
+      <button class="btn-primary" id="btnHelpOk" type="button">知道了</button>
+    </div>
+  </dialog>
 
   <dialog id="library" class="studio-dialog" aria-labelledby="libraryTitle">
     <header><h2 id="libraryTitle">模板库</h2><button id="shareTemplate" class="btn-secondary" type="button">投稿当前设计</button><button class="modal-close" aria-label="关闭" type="button">×</button></header>
@@ -624,17 +635,22 @@
         <strong id="trayTotal"></strong>
         <label>排数<select id="trayCount"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
         <label>每排容量<select id="trayCapacity"></select></label>
+        <label>盒盖松紧<select id="trayFit"><option value="tight">紧配（0.15mm）</option><option value="standard" selected>标准（0.25mm）</option><option value="loose">宽松（0.38mm）</option></select></label>
+        <label>盒身颜色<select id="trayColor"></select></label>
         <label>一排实测总厚度（mm）<input id="trayStack" type="number" min="1" step="0.1" placeholder="留空按筹码厚度计算"></label>
         <fieldset><legend>正面刻字 · 从左到右</legend><div id="trayLabels"></div></fieldset>
         <p id="trayStats" aria-live="polite"></p>
         <button id="downloadBox" class="btn-primary" type="button">下载整套 · 底座和上盖 ZIP</button>
-        <button id="downloadTray" class="btn-secondary" type="button">仅下载底座 3MF</button>
+        <div class="tray-sub-btns">
+          <button id="downloadTray" class="btn-secondary" type="button">仅下载底座 3MF</button>
+          <button id="downloadFitRing" class="btn-secondary" type="button" title="仅 10mm 高、约 5 分钟打完，先试盒盖松紧">5 分钟试打环</button>
+        </div>
         <button id="saveTray" class="btn-secondary" type="button">连同筹码保存项目</button>
       </div>
     </div>
   </dialog>
   <div class="toast hidden" id="toastBox"></div>
 
-  <script type="module" src="./app.js?v=52"></script>
+  <script type="module" src="./app.js?v=53"></script>
 </body>
 </html>

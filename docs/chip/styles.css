@@ -784,6 +784,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 #vecNote:empty { display: none; }
 #exportWarnings, #doneWarning:not(:empty) { white-space: pre-line; font-size: 12px; line-height: 1.6; color: var(--fail); background: var(--fail-bg); padding: 8px 12px; border-radius: 8px; }
 #vecNote, #issueDetails { color: #904E13; font-size: 12px; line-height: 1.6; }
+#shareStatus { color: var(--text-2); min-height: 1.5em; }
 .vec-checks, .mini-chk { display: flex; align-items: center; font-size: 12px; gap: 6px; }
 .vec-checks { justify-content: space-between; }
 .mini-chk { cursor: pointer; }

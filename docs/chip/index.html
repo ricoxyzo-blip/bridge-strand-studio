@@ -595,9 +595,11 @@
       <label>模板名称<input id="shareName" required maxlength="32"></label>
       <label>公开署名<input id="shareAuthor" maxlength="24" placeholder="匿名"></label>
       <p id="shareNotice"></p>
-      <button type="submit" class="btn-primary">1 · 下载投稿文件</button>
-      <a id="shareLink" target="_blank" rel="noopener noreferrer" hidden>2 · 打开 GitHub，附上文件并提交</a>
-      <p>提交后文件和 GitHub 账号会公开。请只分享有权公开的作品，审核收录后大家就能套用。</p>
+      <button type="submit" class="btn-primary">1 · 准备投稿内容</button>
+      <button id="shareCopy" class="btn-secondary" type="button" hidden>复制投稿内容</button>
+      <a id="shareLink" target="_blank" rel="noopener noreferrer" hidden>2 · 打开 GitHub 投稿页</a>
+      <p id="shareStatus">点击准备后会自动下载备份，并复制可粘贴到 GitHub 的投稿内容。</p>
+      <p>打开 GitHub 后，把内容粘贴到正文即可。提交后文件和 GitHub 账号会公开，请只分享有权公开的作品。</p>
     </form>
   </dialog>
   <dialog id="saveDialog" class="studio-dialog" aria-labelledby="saveTitle">

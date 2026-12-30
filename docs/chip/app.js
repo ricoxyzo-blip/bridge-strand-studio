@@ -3338,31 +3338,47 @@ function publicRecipe() {
 }
 
 function bindSharing() {
-  const dialog = $("#shareDialog"), form = $("#shareForm"), link = $("#shareLink");
+  const dialog = $("#shareDialog"), form = $("#shareForm"), link = $("#shareLink"), copy = $("#shareCopy"), status = $("#shareStatus");
+  let shareText = "";
   $("#shareTemplate").onclick = () => {
-    form.reset(); link.hidden = true;
+    form.reset(); link.hidden = true; copy.hidden = true; shareText = "";
     $("#shareName").value = currentProject?.name || "";
     const recipe = publicRecipe();
     ["front", "back"].forEach((side,i) => drawChipOnCanvas(form.querySelectorAll("canvas")[i], side, 240, recipe.spec, recipe.faces[side]));
     const qr = Object.values(recipe.faces).some(f => f.items.some(it => it.type === "qr"));
     $("#shareNotice").textContent = (qr ? "含二维码，扫码内容也会公开。 " : "") +
-      "只包含上图两面的可见图案和筹码参数，不含原图、隐藏图层、混排和收纳盒。下载不会自动上传。";
+      "只包含上图两面的可见图案和筹码参数，不含原图、隐藏图层、混排和收纳盒。";
+    status.textContent = "点击准备后会自动下载备份，并复制可粘贴到 GitHub 的投稿内容。";
     dialog.showModal();
   };
-  form.oninput = () => { link.hidden = true; };
+  form.oninput = () => { link.hidden = true; copy.hidden = true; shareText = ""; status.textContent = "名称变更后需要重新准备投稿内容。"; };
   form.onsubmit = e => {
     e.preventDefault();
     const name = $("#shareName").value.trim();
     if (!name) return;
     const entry = { id: uid("shared"), name, author: $("#shareAuthor").value.trim() || "匿名", recipe: publicRecipe() };
-    const file = new Blob([JSON.stringify(entry)], { type: "text/plain;charset=utf-8" });
+    shareText = JSON.stringify(entry);
+    const file = new Blob([shareText], { type: "text/plain;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(file); a.download = entry.id + ".txt"; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    copy.hidden = false;
+    copy.textContent = "已复制 · 再复制一次";
+    navigator.clipboard?.writeText(shareText).then(() => {
+      copy.textContent = "已复制投稿内容";
+      status.textContent = "已下载备份并复制内容。打开 GitHub 后粘贴到正文即可。";
+    }).catch(() => {
+      status.textContent = "文件已下载。点击“复制投稿内容”后，再粘贴到 GitHub 正文。";
+    });
     link.href = "https://github.com/ricoxyzo-blip/bridge-strand-studio/issues/new?" + new URLSearchParams({
-      title: "[筹码模板] " + name, body: "请将刚下载的 " + a.download + " 拖到这里，确认有权公开并允许大家使用后提交。"
+      title: "[筹码模板] " + name, body: "请将 Chip Studio 投稿内容粘贴到这里。\n\n确认你拥有作品的公开权，并允许社区收录后再提交。"
     });
     link.hidden = false;
+  };
+  copy.onclick = async () => {
+    if (!shareText) return;
+    try { await navigator.clipboard.writeText(shareText); copy.textContent = "已复制投稿内容"; status.textContent = "已复制。打开 GitHub 后粘贴到正文即可。"; }
+    catch { status.textContent = "浏览器阻止了复制，请使用已下载的投稿文件作为附件。"; }
   };
 }
 

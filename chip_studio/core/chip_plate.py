@@ -1,17 +1,15 @@
-"""
-Multi-chip mix-and-match build-plate arranger for Chip Studio.
-Arranges up to 16 DIFFERENT custom chips onto a single Elegoo CC2 (256mm) or Bambu A1 mini (180mm)
-build plate, merging identical hex colors across chips into shared AMS/ECC2 filament slots so the
-whole plate shares purge-tower waste (saving 80%+ filament per chip!).
-"""
+"""Pack mixed chip designs and merge shared filament colors per plate."""
 from __future__ import annotations
-import math
+import json
+import io
+import zipfile
 from typing import Dict, Any, List, Tuple
 
 import numpy as np
 
-from core.chip_generator import generate_chip_model, compute_plate_positions, _merge_meshes
+from core.chip_generator import generate_chip_model, _pack_rows, place_chip, _merge_meshes, plate_fits, cc2_minutes
 from core.mesh_utils import estimate_print_metrics
+from core.exporter_3mf import mesh_to_3mf_bytes
 
 
 def _norm_hex(col: str) -> str:
@@ -21,44 +19,98 @@ def _norm_hex(col: str) -> str:
     return s[:7] if len(s) >= 7 else "#FFFFFF"
 
 
+def mixed_runs(boxes, quantities, colors, gap=4.):
+    """Fill a plate cyclically across designs, then reuse its layout while stock permits."""
+    remaining = list(quantities)
+    if any(type(n) is not int or n < 1 for n in remaining):
+        raise ValueError("每款数量必须是正整数")
+    runs = []
+    while any(remaining):
+        counts = {}
+        active = [i for i,n in enumerate(remaining) if n]
+        while active:
+            again = []
+            for i in active:
+                trial = {**counts, i: counts.get(i,0)+1}
+                parts = [boxes[k] for k,n in trial.items() for _ in range(n)]
+                inks = set().union(*(colors[k] for k in trial))
+                if _pack_rows(parts, gap, 176 if len(inks)>1 else 224) is None:
+                    continue
+                counts = trial
+                if counts[i] < remaining[i]:
+                    again.append(i)
+            active = again
+        if not counts:
+            raise ValueError("单枚外形超过打印区")
+        times = min(remaining[i]//n for i,n in counts.items())
+        runs.append(dict(items=list(counts.items()), repeat=times))
+        for i,n in counts.items():
+            remaining[i] -= times*n
+    return runs
+
+
 def generate_mixed_plate(
     chip_specs: List[Dict[str, Any]],
     printer_profile: str = "elegoo_cc",
     gap_mm: float = 4.0,
+    preview_batch: bool = False,
 ) -> Dict[str, Any]:
     """
     Generate a single build plate containing multiple distinct chip specs arranged in a neat grid.
     Merges identical colors into unified slot parts for clean slicer import.
     """
-    specs = [s for s in (chip_specs or []) if isinstance(s, dict)][:16]
+    specs = chip_specs or []
+    if gap_mm < 0:
+        raise ValueError("间距不能为负数")
     if not specs:
         raise ValueError("打印盘为空，请先加入至少 1 枚筹码")
 
     # Build each chip individually at origin (force plate_count=1 per spec)
     built: List[Dict[str, Any]] = []
-    max_w = 40.0
-    max_h = 40.0
-    max_lh = 0.2
+    boxes = []
+    cache = {}
     for sp in specs:
-        one = dict(sp)
+        one = {k:v for k,v in sp.items() if k not in ("mix_qty","mix_name")}
         one["plate_count"] = 1
         one["printer_profile"] = printer_profile
-        res = generate_chip_model(one)
+        key = json.dumps(one, sort_keys=True)
+        if key not in cache:
+            cache[key] = generate_chip_model(one)
+        res = cache[key]
         built.append(res)
-        bx, by, _ = res["stats"]["bbox_mm"]
-        max_w = max(max_w, float(bx))
-        max_h = max(max_h, float(by))
-        max_lh = float(one.get("layer_height_mm", 0.2))
+        xy = res["verts"][:, :2]
+        boxes.append((*xy.min(axis=0), *xy.max(axis=0)))
+        profile = res["slicer_profile"]
+        first = built[0]["slicer_profile"]
+        if any(profile[k] != first[k] for k in ("nozzle_mm", "layer_height", "back_plate_type")):
+            raise ValueError("同一盘必须统一喷嘴、层高和打印板")
 
-    offsets = compute_plate_positions(len(built), max_w + gap_mm, max_h + gap_mm)
+    max_lh = first["layer_height"]
+
+    colors = [{_norm_hex(c) for c in res["part_colors"].values()} for res in built]
+    plans = mixed_runs(boxes, [sp.get("mix_qty",1) for sp in specs], colors, gap_mm)
+    if not preview_batch and (len(plans)>1 or plans[0]["repeat"]>1):
+        raise ValueError("混排需要分盘，请先预览混排")
+    ids = [i for i,n in plans[0]["items"] for _ in range(n)]
+    inks = set().union(*(colors[i] for i in ids))
+    offsets = _pack_rows([boxes[i] for i in ids], gap_mm, 176 if len(inks)>1 else 224)
+    built = [built[i] for i in ids]
+    pauses = {(p["pause_z_mm"], p["cavity_mode"]) for p in
+              (res["slicer_profile"] for res in built) if p["pause_z_mm"]}
 
     # Merge identical colors across ALL chips on the plate into unified slot meshes
     color_groups: Dict[str, List[Tuple[np.ndarray, np.ndarray]]] = {}
     color_order: List[str] = []
-    max_swaps = 0
-    for res, (ox, oy) in zip(built, offsets):
-        est = res["stats"].get("print_estimate") or {}
-        max_swaps = max(max_swaps, int(est.get("swap_count", 0)))
+    color_layers = set()
+    for res, placement in zip(built, offsets):
+        st = res["stats"]
+        n = round(st["body_thickness_mm"] / max_lh)
+        depth = round(st["inlay_depth_mm"] / max_lh)
+        if st["rim_mode"] == "full":
+            color_layers.update(range(n))
+        else:
+            color_layers.update(range(depth))
+            color_layers.update(range(n - depth, n))
         for pname, (pv, pt) in res["parts"].items():
             if len(pt) == 0:
                 continue
@@ -66,9 +118,7 @@ def generate_mixed_plate(
             if hex_c not in color_groups:
                 color_groups[hex_c] = []
                 color_order.append(hex_c)
-            tv = pv.copy()
-            tv[:, 0] += ox
-            tv[:, 1] += oy
+            tv = place_chip(pv, placement)
             color_groups[hex_c].append((tv, pt))
 
     parts: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
@@ -88,33 +138,27 @@ def generate_mixed_plate(
     else:
         bbox = [0.0, 0.0, 0.0]
 
-    bed_size = 180.0 if printer_profile == "a1_mini" else 256.0
-    bed_fit = (bbox[0] <= bed_size - 6.0) and (bbox[1] <= bed_size - 6.0)
+    bed_size = 256.0
+    bed_fit = plate_fits(bbox, len(parts))
 
     print_est = estimate_print_metrics(parts, layer_height=max_lh)
     # Estimate shared purge swaps conservatively using distinct colors on the plate
     n_colors = max(1, len(parts))
-    est_swaps = max(max_swaps, (n_colors - 1) * 12) if n_colors > 1 else 0
-    flush_waste_g = round(est_swaps * 0.35, 1)
+    est_swaps = (n_colors - 1) * len(color_layers)
+    print_est["estimated_minutes"] = cc2_minutes(print_est["volume_cm3"], est_swaps, first["nozzle_mm"], max_lh)
+    flush_waste_g = round(est_swaps * 0.45, 1)
     print_est["swap_count"] = est_swaps
     print_est["flush_waste_g"] = flush_waste_g
     print_est["per_chip_waste_g"] = round(flush_waste_g / max(1, len(built)), 2)
 
     slicer_profile = {
-        "layer_height": max_lh,
-        "initial_layer_print_height": max_lh,
-        "wall_generator": "arachne",
-        "detect_thin_wall": 1,
-        "enable_support": 0,
-        "brim_type": "no_brim",
-        "sparse_infill_density": "100%",
-        "sparse_infill_pattern": "zig-zag",
-        "wall_loops": 3,
-        "top_shell_layers": 5,
-        "bottom_shell_layers": 5,
-        "filament_color": color_order[0] if color_order else "#FFFFFF",
-        "filament_type": "PLA",
-        "strand_width": 0.60,
+        **first,
+        "bed_fit": bed_fit,
+        "pauses": sorted(pauses),
+        "pause_z_mm": None,
+        "pause_layer": None,
+        "cavity_mode": "mixed",
+        "filament_color": color_order[0],
     }
 
     return {
@@ -130,17 +174,41 @@ def generate_mixed_plate(
             "bed_size_mm": bed_size,
             "bed_fit": bed_fit,
             "plate_count": len(built),
+            "mix_runs": plans,
             "chip_centers": [
                 [
                     round(float(ox), 2),
                     round(float(oy), 2),
                     round(float(max(r["stats"]["bbox_mm"][0], r["stats"]["bbox_mm"][1]) * 0.5), 2),
                 ]
-                for r, (ox, oy) in zip(built, offsets)
+                for r, (ox, oy, _) in zip(built, offsets)
             ],
             "color_count": len(parts),
+            "plate_colors": color_order,
             "print_estimate": print_est,
             "slicer_profile": slicer_profile,
             "recommend_arachne": True,
         },
     }
+
+def export_mix_zip(body):
+    """One file per distinct plate, with a manifest of the required repeats."""
+    chips = body["chips"]
+    plans = generate_mixed_plate(chips, preview_batch=True)["stats"]["mix_runs"]
+    buf = io.BytesIO()
+    manifest = []
+    with zipfile.ZipFile(buf, "w") as archive:
+        for number, plan in enumerate(plans, 1):
+            group = [dict(chips[i], mix_qty=n) for i,n in plan["items"]]
+            res = generate_mixed_plate(group)
+            qty = res["stats"]["plate_count"]
+            filename = f"plate_{number:02d}_{qty}pcs_print_{plan['repeat']}x.3mf"
+            recipe = dict(body.get("recipe_json") or {}, mixed=True, plateQueue=group)
+            data = mesh_to_3mf_bytes(res["verts"], res["tris"], parts=res["parts"],
+                model_name=f"ChipStudio_Plate_{number}", slicer_profile=res["slicer_profile"],
+                part_colors=res["part_colors"], multicolor=len(res["parts"])>1, recipe_json=recipe)
+            archive.writestr(filename, data)
+            items = "、".join(f"{i+1}号 {chips[i].get('mix_name','')} × {n}" for i,n in plan["items"])
+            manifest.append(f"{filename}   打印 {plan['repeat']} 次；每盘 {items}")
+        archive.writestr("print-list.txt", ("\n".join(manifest)).encode("utf-8-sig"))
+    return "chip_plates.zip", buf.getvalue()

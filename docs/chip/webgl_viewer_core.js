@@ -2,7 +2,7 @@
  * Chip Studio WebGL2 Viewport Core (zero external dependencies):
  * - Deep felt-green / dark charcoal tabletop studio cyclorama (no fake invented hardware pull tab!)
  * - Neutral slicer-style build plate shown ONLY for multi-chip plates (or toggled on), exact size:
- *     Elegoo CC2 / Bambu P1S (256x256mm) OR Bambu A1 mini (180x180mm), clean Chinese labels
+ *     Elegoo CC2 (256x256mm), clean Chinese labels
  * - Soft contact AO shadows underneath every chip footprint
  * - PLA Matte vs Silk metallic lighting modes + bottom inspection bounce lighting
  * - Z-clip cutaway plane so users can slice open and inspect the solid core & NFC/magnet/coin pocket!
@@ -137,10 +137,12 @@ uniform float uSpecStrength;
 uniform float uShininess;
 uniform float uRimStrength;
 uniform float uClipZ;
+uniform float uPartCode;
 uniform float uSilkBoost;
 out vec4 fragColor;
 void main() {
   if (vPos.z > uClipZ) discard;
+  if (uPartCode > 0.0) { fragColor = vec4(uPartCode, 0.0, 1.0, 1.0); return; }
   vec3 n = normalize(vNorm);
   vec3 v = normalize(uEyePos - vPos);
   if (!gl_FrontFacing) n = -n;
@@ -252,6 +254,7 @@ void main() { fragColor = uColor; }`;
     uSpecStrength: gl.getUniformLocation(progMesh, "uSpecStrength"),
     uShininess: gl.getUniformLocation(progMesh, "uShininess"),
     uRimStrength: gl.getUniformLocation(progMesh, "uRimStrength"),
+    uPartCode: gl.getUniformLocation(progMesh, "uPartCode"),
     uClipZ: gl.getUniformLocation(progMesh, "uClipZ"),
     uSilkBoost: gl.getUniformLocation(progMesh, "uSilkBoost"),
   };
@@ -269,12 +272,12 @@ void main() { fragColor = uColor; }`;
   const anisoExt = gl.getExtension("EXT_texture_filter_anisotropic");
 
   function setBedPrinter(printerProfile = "elegoo_cc", skipRender = false) {
-    const key = printerProfile === "a1_mini" ? "a1_mini" : printerProfile === "bambu_p1s" ? "bambu_p1s" : "elegoo_cc";
+    const key = "elegoo_cc";
     if (key === currentPrinterKey) return;
     currentPrinterKey = key;
-    const bedMm = key === "a1_mini" ? 180 : 256;
+    const bedMm = 256;
     const half = bedMm * 0.5;
-    const label = key === "a1_mini" ? "A1 mini · 180×180 mm" : key === "bambu_p1s" ? "P1S/X1C · 256×256 mm" : "Elegoo CC2 · 256×256 mm";
+    const label = "Elegoo CC2 · 256×256 mm";
     const zTop = -0.04;
     const zBot = -1.64;
 
@@ -380,6 +383,11 @@ void main() { fragColor = uColor; }`;
 
   function animateCameraTo(targetYaw, targetPitch, targetDist, targetCenter, durationMs = 300) {
     cancelAnim();
+    if (!durationMs) {
+      camYaw = targetYaw; camPitch = targetPitch; camDist = targetDist; camTarget = [...targetCenter];
+      render();
+      return;
+    }
     const sYaw = camYaw, sPitch = camPitch, sDist = camDist, sCenter = [...camTarget];
     let dYaw = (targetYaw - sYaw) % (Math.PI * 2);
     if (dYaw > Math.PI) dYaw -= Math.PI * 2;
@@ -418,7 +426,7 @@ void main() { fragColor = uColor; }`;
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STATIC_DRAW);
     const entry = {
-      name, vbo, count: triCount * 3,
+      name, vbo, count: triCount * 3, runs: meta.runs,
       color: meta.color || [0.82, 0.84, 0.88],
       material: meta.material || { spec: 0.22, shine: 32, rim: 0.12, alpha: 1.0 },
       visible: meta.visible !== undefined ? meta.visible : true,
@@ -428,12 +436,31 @@ void main() { fragColor = uColor; }`;
   }
 
   function clearMeshes() {
+    // The background uses gl_VertexID and runs before the new mesh buffers are bound.
+    gl.disableVertexAttribArray(0);
+    gl.disableVertexAttribArray(1);
     for (const m of meshes) gl.deleteBuffer(m.vbo);
     meshes = [];
   }
 
+  const roles = ["base", "core", "rim_a", "rim_b", "inner_ring", "__front", "__back"];
+  let highlight = null, picking = false;
+
+  function pickPart(e) {
+    const rect = canvas.getBoundingClientRect();
+    const pixel = new Uint8Array(4);
+    picking = true;
+    render();
+    gl.readPixels(Math.floor((e.clientX - rect.left) * canvas.width / rect.width),
+      canvas.height - 1 - Math.floor((e.clientY - rect.top) * canvas.height / rect.height),
+      1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    picking = false;
+    render();
+    return pixel[2] === 255 && pixel[1] === 0 ? roles[Math.round(pixel[0] / 30) - 1] : null;
+  }
+
   function render() {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = 2;
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (w <= 0 || h <= 0) return;
     if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
@@ -540,10 +567,21 @@ void main() { fragColor = uColor; }`;
       gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
       gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-      gl.drawArrays(gl.TRIANGLES, 0, m.count);
+      if ((!highlight && !picking) || !m.runs) {
+        gl.drawArrays(gl.TRIANGLES, 0, m.count);
+        continue;
+      }
+      let offset = 0;
+      for (const [role, triangles] of m.runs) {
+        if (picking) gl.uniform1f(meshLocs.uPartCode, (roles.indexOf(role) + 1) * 30 / 255);
+        else gl.uniform3fv(meshLocs.uColor, role === highlight ? [1, 0.68, 0.08] : m.color.map(c => c * 0.38));
+        gl.drawArrays(gl.TRIANGLES, offset, triangles * 3);
+        offset += triangles * 3;
+      }
+      if (picking) gl.uniform1f(meshLocs.uPartCode, 0);
     }
     gl.disable(gl.CULL_FACE);
-    if (onCameraChange) onCameraChange({ yaw: camYaw, pitch: camPitch, dist: camDist, target: [...camTarget] });
+    if (onCameraChange) onCameraChange({ mvp, dragging, yaw: camYaw, pitch: camPitch, dist: camDist, target: [...camTarget] });
   }
 
   function startSpinLoop() {
@@ -565,15 +603,15 @@ void main() { fragColor = uColor; }`;
   let dragBtn = 0, lastX = 0, lastY = 0;
   canvas.addEventListener("mouseenter", () => { hovering = true; });
   canvas.addEventListener("mouseleave", () => { hovering = false; });
-  canvas.addEventListener("mousedown", (e) => { cancelAnim(); dragging = true; dragBtn = e.button; lastX = e.clientX; lastY = e.clientY; });
-  window.addEventListener("mouseup", () => { dragging = false; });
-  window.addEventListener("mousemove", (e) => {
-    if (!dragging) return;
+  canvas.addEventListener("pointerdown", (e) => { if (e.defaultPrevented || !e.isPrimary) return; canvas.setPointerCapture(e.pointerId); cancelAnim(); dragging = true; dragBtn = e.button; lastX = e.clientX; lastY = e.clientY; });
+  canvas.addEventListener("lostpointercapture", () => { dragging = false; });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!dragging || !e.isPrimary) return;
     const dx = e.clientX - lastX, dy = e.clientY - lastY;
     lastX = e.clientX; lastY = e.clientY;
     if (dragBtn === 0) {
       camYaw -= dx * 0.008;
-      camPitch = Math.max(-1.45, Math.min(1.45, camPitch + dy * 0.008));
+      camPitch = Math.max(-1.569, Math.min(1.569, camPitch + dy * 0.008));
     } else {
       camTarget[2] += dy * 0.25;
       camTarget[0] -= dx * 0.25 * Math.cos(camYaw);
@@ -595,6 +633,8 @@ void main() { fragColor = uColor; }`;
     gl,
     setMesh,
     clearMeshes,
+    pickPart,
+    highlightPart: (role) => { if (highlight !== role) { highlight = role; render(); } },
     getMeshes: () => meshes,
     setBedPrinter: (p) => setBedPrinter(p, false),
     setShadowFootprints,
@@ -602,6 +642,7 @@ void main() { fragColor = uColor; }`;
     setClipZ: (z) => { clipZ = z === null || z === undefined ? 999.0 : Number(z); render(); },
     setFinishStyle: (s) => { finishStyle = s === "silk" ? "silk" : "matte"; render(); },
     setAutoSpin: (v) => { autoSpin = !!v; if (autoSpin) startSpinLoop(); },
+    getCamera: () => ({ yaw: camYaw, pitch: camPitch, dist: camDist, target: [...camTarget] }),
     animateCameraTo,
     render,
   };

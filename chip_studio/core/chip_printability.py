@@ -127,6 +127,7 @@ def _check_single_face(
     base_color: str,
     palette: List[str],
     th: Dict[str, float],
+    safe_zone=None,
 ) -> Dict[str, Any]:
     parsed = layers_to_shapely(raw_layers)
     checks: List[Dict[str, Any]] = []
@@ -171,7 +172,7 @@ def _check_single_face(
                 "id": "island",
                 "level": "fail",
                 "title": f"有 {len(tiny_red)} 处极细小点",
-                "detail": "太小可能打不牢，建议放大图案或换 0.2mm 喷嘴",
+                "detail": "太小可能打不牢，建议放大图案或处理碎点",
                 "fix": "clean_islands",
             })
             for x, y in tiny_red[:6]:
@@ -225,7 +226,7 @@ def _check_single_face(
                 "id": "stroke",
                 "level": "fail",
                 "title": "局部线条太细",
-                "detail": "可能断线，建议放大一点或换 0.2mm 喷嘴",
+                "detail": "可能断线，建议放大图案或加粗线条",
                 "fix": "thicken",
             })
             for x, y in thin_red_pts[:6]:
@@ -280,7 +281,8 @@ def _check_single_face(
             })
 
     # 4. Margin safety
-    safe_zone = Point(0.0, 0.0).buffer(safe_r, resolution=48)
+    if safe_zone is None:
+        safe_zone = Point(0.0, 0.0).buffer(safe_r, resolution=48)
     if hole_poly is not None:
         safe_zone = _safe_poly(_safe_diff(safe_zone, hole_poly.buffer(0.8)))
     if all_union is not None:
@@ -373,7 +375,7 @@ def check_chip_printability(spec: Dict[str, Any]) -> Dict[str, Any]:
     inner_ring_style = str(cfg.get("inner_ring_style", "dashes"))
     inner_ring_w = float(cfg.get("inner_ring_width_mm", 1.4))
 
-    outer_poly, hole_poly, _, _ = build_chip_outline(radius, hole_style, hole_d)
+    outer_poly, hole_poly, _, _ = build_chip_outline(radius, hole_style, hole_d, outline=cfg.get("outline", "circle"))
     _, rim_b, r_inner_rim = build_rim_patterns(outer_poly, radius, rim_width, cfg.get("rim_style", "segments"), int(cfg.get("rim_count", 6)))
     _, safe_r = build_inner_ring_pattern(r_inner_rim, inner_ring_style, inner_ring_w, hole_poly=hole_poly, rim_b=rim_b, rim_width=rim_width)
 
@@ -382,6 +384,13 @@ def check_chip_printability(spec: Dict[str, Any]) -> Dict[str, Any]:
     base_slot = max(0, min(len(palette) - 1, int(slot_map.get("base", 0))))
     base_color = palette[base_slot]
 
+    safe_zone = None
+    if cfg.get("outline", "circle") != "circle":
+        width = max(2.2, min(radius*.42, rim_width))
+        safe_zone = build_chip_outline(radius, "none", outline=cfg["outline"])[0].buffer(-width-.8)
+        safe_r = radius-width+1
+        if hole_poly is not None:
+            safe_zone = safe_zone.difference(hole_poly.buffer(1.85))
     th = _get_thresholds(nozzle_mm)
     front_rep = _check_single_face(
         "front",
@@ -392,6 +401,7 @@ def check_chip_printability(spec: Dict[str, Any]) -> Dict[str, Any]:
         base_color,
         palette,
         th,
+        safe_zone,
     )
     back_rep = _check_single_face(
         "back",
@@ -402,6 +412,7 @@ def check_chip_printability(spec: Dict[str, Any]) -> Dict[str, Any]:
         base_color,
         palette,
         th,
+        safe_zone,
     )
 
     overall = "fail" if ("fail" in (front_rep["status"], back_rep["status"])) else (
@@ -473,9 +484,7 @@ def auto_fix_layers(
     Apply a safe, non-destructive Shapely geometry fix to graphic layers:
       - "thicken": SELECTIVELY reinforce only thin strokes (+0.07mm), NEVER bloat thick letters!
       - "clean_islands": remove tiny specks smaller than nozzle island threshold
-      - "smart_item": gentle non-destructive polish for multi-color artwork (removes only true
-        micro-dust < 0.14mm^2 so cat eyes/smiles/whiskers stay 100% intact, and selectively thickens
-        ONLY dark/outline strokes so bright fills never swallow black outlines!)
+      - "smart_item": remove undersized islands and reinforce dark or single-color strokes.
       - "widen_gap": safely enlarge inside safe_r to open narrow gaps
       - "fit_safe": uniformly scale down so bounding radius stays cleanly inside safe_r
     """
@@ -501,14 +510,14 @@ def auto_fix_layers(
     if fix_type == "smart_item":
         probe_r = th["stroke_red"] * 0.5
         grow = 0.035 if abs(nozzle_mm - 0.2) < 0.05 else 0.065
-        dust_min_area = 0.04 if abs(nozzle_mm - 0.2) < 0.05 else 0.12
+        dust_min_area = th["island_red"]
         out = []
         n = len(parsed)
         for idx, (slot, g) in enumerate(parsed):
-            # 1. Remove ONLY true microscopic dust (< 0.12 mm^2) — preserves cute eyes, nose, whiskers!
+            # Match the physical-size check, retaining at least one shape per color.
             kept = [p for p in _iter_polys(g) if p.area >= dust_min_area]
             if not kept:
-                continue
+                kept = [max(_iter_polys(g), key=lambda p: p.area)]
             fg = _safe_poly(_safe_union(kept))
             if fg is None:
                 continue

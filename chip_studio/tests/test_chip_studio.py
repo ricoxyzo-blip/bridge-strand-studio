@@ -1,6 +1,7 @@
 """Automated verification suite for Chip Studio core geometry, printability, and 3MF/STL exports."""
 from __future__ import annotations
 import io
+import json
 import os
 import sys
 import zipfile
@@ -12,7 +13,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from core.chip_presets import default_chip_spec, RIM_STYLES, INNER_RING_STYLES, HOLE_STYLES, CRAFT_MODES
-from core.chip_generator import generate_chip_model
+from core.chip_generator import generate_chip_model, _pack_rows, repeat_plan, _framed_rim, build_chip_outline, build_rim_patterns, build_inner_ring_pattern
+from core.chip_plate import generate_mixed_plate, mixed_runs, export_mix_zip
 from core.chip_printability import check_chip_printability, auto_fix_layers
 from core.exporter_3mf import mesh_to_3mf_bytes
 from core.mesh_utils import mesh_to_stl_bytes
@@ -214,6 +216,155 @@ def main():
     bstl = mesh_to_stl_bytes(model["verts"], model["tris"], header_text="ChipTest")
     assert len(bstl) == 84 + 50 * len(model["tris"])
     print(f"   PASS: 3MF ({len(b3mf)/1024:.1f} KB, 4 colors, CC2 centered, Arachne) & STL ({len(bstl)/1024:.1f} KB)")
+
+    disc, _, _, _ = build_chip_outline(20, "none", 3.6)
+    _, accents, inner = build_rim_patterns(disc, 20, 4.2, "segments", 8)
+    marks, _ = build_inner_ring_pattern(inner, "dashed", 1.35, rim_b=accents)
+    assert len(marks.geoms) == 16 and marks.disjoint(accents)
+    lug, bore, _, _ = build_chip_outline(20, "outer_lug", 3.6)
+    _, spots, _ = build_rim_patterns(lug, 20, 4.2, "semicircle", 12, phase_shift_half=True)
+    assert spots.distance(bore) > 0.5
+    pierced, bore, _, _ = build_chip_outline(20, "inner_hole", 3.2)
+    _, blocks, inner = build_rim_patterns(pierced, 20, 5.5, "five_band", 5, phase_shift_half=True)
+    for style, count in (("dots", 10), ("dashes", 6), ("dashed", 10)):
+        marks, _ = build_inner_ring_pattern(inner, style, 1.35, bore, blocks, 5.5)
+        assert len(marks.geoms) == count and marks.distance(bore) > 1.8
+    single = generate_chip_model(default_chip_spec())
+    for name, (_, triangles) in single["parts"].items():
+        assert sum(n for _, n in single["stats"]["part_runs"][name]) == len(triangles)
+    mass = single["stats"]["print_estimate"]["single_chip_g"]
+    assert 4.4 < mass < 4.9
+
+    for nozzle in (0.2, 0.4):
+        specs = [dict(default_chip_spec(), nozzle_mm=nozzle, layer_height_mm=nozzle / 2,
+                      inlay_depth_mm=1.2, cavity_mode=kind) for kind in ("nfc", "magnet", "coin", "coin")]
+        for sp in specs:
+            st = generate_chip_model(sp)["stats"]
+            assert st["cavity_height_mm"] >= sp[sp["cavity_mode"] + "_height_mm"]
+        plate = generate_mixed_plate(specs)
+        data = mesh_to_3mf_bytes(plate["verts"], plate["tris"], parts=plate["parts"],
+                                 part_colors=plate["part_colors"], multicolor=True,
+                                 slicer_profile=plate["slicer_profile"])
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            cfg = json.loads(z.read("Metadata/project_settings.config"))
+            assert cfg["nozzle_diameter"] == [str(nozzle)]
+            assert cfg["print_settings_id"].endswith(f"{nozzle} nozzle")
+            xml = ET.fromstring(z.read("Metadata/custom_gcode_per_layer.xml"))
+            layers = xml.findall("plate/layer")
+            assert len(layers) == 3 and all(layer.get("gcode") == "M600" for layer in layers)
+    assert not generate_chip_model(dict(diameter_mm=50, plate_count=16))["stats"]["bed_fit"]
+
+    def check_layout(boxes, placements):
+        assert len(boxes) == len(placements)
+        occupied = []
+        for (x0,y0,x1,y1), (x,y,turned) in zip(boxes, placements):
+            if turned:
+                x0,y0,x1,y1 = -y1,x0,-y0,x1
+            l,b,r,t = x0+x,y0+y,x1+x,y1+y
+            assert max(abs(l),abs(r)) <= 112.001 and max(abs(b),abs(t)) <= 88.001
+            for left,bottom,right,top in occupied:
+                assert max(l-right,left-r,b-top,bottom-t) >= 3.999
+            occupied.append((l,b,r,t))
+
+    boxes = []
+    for shape in ("circle","square","plaque","hex","oct","bloom"):
+        for d in (39,40,50):
+            for hole in ("none","inner_hole","outer_lug"):
+                bounds = build_chip_outline(d/2,hole,outline=shape)[0].bounds
+                boxes.append(bounds)
+                for n in (1,2,3,4,7,9,11,16,17,25,100,10001):
+                    runs, layout = repeat_plan(bounds,n,3)
+                    assert sum(size*copies for size,copies in runs) == n
+                    for size,copies in runs:
+                        check_layout([bounds]*size, repeat_plan(bounds,size,3)[1])
+    for qty in ([1]*len(boxes), [31,27,12], [10001,10000]):
+        counts = [0]*len(qty)
+        for plan in mixed_runs(boxes[:len(qty)],qty,[{"red","white"}]*len(qty)):
+            batch = []
+            for i,n in plan["items"]:
+                counts[i] += plan["repeat"]*n
+                batch.extend([boxes[i]]*n)
+            check_layout(batch, _pack_rows(batch,4,176))
+        assert counts == list(qty)
+    for bad in (0,-1,1.5,True):
+        try:
+            mixed_runs(boxes[:1],[bad],[{"red"}])
+        except ValueError:
+            continue
+        raise AssertionError("Invalid mix quantity accepted")
+    specs = [dict(outline="plaque",mix_qty=12),dict(diameter_mm=39,mix_qty=9),
+             dict(outline="hex",diameter_mm=50,hole_style="outer_lug",mix_qty=7)]
+    for i,sp in enumerate(specs):
+        sp["mix_name"] = str(i)
+    _, archive = export_mix_zip(dict(chips=specs))
+    counts = [0,0,0]
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        for name in z.namelist():
+            if name.endswith(".3mf"):
+                repeat = int(name.split("_print_")[1].split("x")[0])
+                with zipfile.ZipFile(io.BytesIO(z.read(name))) as project:
+                    recipe = json.loads(project.read("Metadata/chip_studio_recipe.json"))
+                    for sp in recipe["plateQueue"]:
+                        counts[int(sp["mix_name"])] += sp["mix_qty"]*repeat
+    assert counts == [12,9,7]
+    for n, expected in [(16,[(8,2)]),(25,[(9,1),(8,2)]),(100,[(10,10)])]:
+        batch = generate_chip_model(dict(outline="plaque",hole_style="none",plate_count=n), preview_batch=True)
+        assert batch["stats"]["bed_fit"] and batch["stats"]["plate_runs"] == expected
+        direct = generate_chip_model(dict(outline="plaque",hole_style="none",plate_count=expected[0][0]))
+        assert np.array_equal(batch["verts"], direct["verts"])
+    from core.chip_tray import generate_tray, export_tray
+    for outline in ("hex", "oct", "square", "plaque", "bloom"):
+        frame, bore, _, _ = build_chip_outline(20, "outer_lug", 3.6, outline=outline)
+        assert frame.is_valid and frame.contains(bore)
+        plain = build_chip_outline(20, "none", outline=outline)[0]
+        for style in ("five_band", "semicircle", "segments", "gear", "double_ring", "sunburst",
+                      "diamonds", "capsules", "chevrons", "checker", "card_pips"):
+            center, primary, accent, ticks = _framed_rim(plain, plain, 4.2, style, 12, "accent_bars", 1.4, None)
+            assert abs(center.area+primary.area+accent.area-plain.area) < .001, (outline, style)
+            assert accent.is_valid and accent.bounds[2] > .75*plain.bounds[2], (outline, style)
+            assert ticks.is_valid and ticks.bounds[2] > .70*plain.bounds[2], (outline, style)
+            if outline == "plaque":
+                assert center.bounds[2] > 27 and center.bounds[3] > 17
+
+        spec = dict(outline=outline, diameter_mm=40, hole_style="outer_lug", plate_count=4)
+        result = generate_chip_model(spec)
+        w = frame.bounds[2] - frame.bounds[0]
+        assert result["stats"]["bbox_mm"][0] > 2*w
+        opts = dict(labels=[1, 5, 10], capacity=20)
+        rack = generate_tray(dict(spec=spec, tray=opts))
+        assert rack["stats"]["bbox_mm"][0] > 3*w
+        cover = generate_tray(dict(spec=spec, tray=dict(opts, lid=True)))
+        assert cover["stats"]["bbox_mm"][0] > rack["stats"]["bbox_mm"][0]
+
+    for n in range(2, 7):
+        for lid in (False, True):
+            opts = dict(labels=[1,5,25,100,500,1000][:n], capacity=20, lid=lid, stack=66)
+            rack = generate_tray(dict(spec=dict(diameter_mm=32 if n == 6 else 40, craft_mode="emboss"), tray=opts))
+            v, t = rack["parts"]["ScoreTray"]
+            assert rack["stats"]["capacity"] == n*20 and rack["stats"]["span"] == 67.2
+            edges = t[:, [[0,1],[1,2],[2,0]]].reshape(-1,2)
+            _, counts = np.unique(np.sort(edges), axis=0, return_counts=True)
+            assert np.all(counts == 2), (n, lid, np.unique(counts, return_counts=True))
+            assert set(map(tuple, edges)) == set(map(tuple, edges[:, ::-1]))
+            a,b,c = v[t].transpose(1,0,2)
+            assert (a * np.cross(b,c)).sum() > 0
+
+    body = dict(spec=dict(diameter_mm=40, hole_style="none", thickness_mm=3),
+                tray=dict(labels=[1, 5, 25, 100, 500], capacity=20, preview=True, set=True))
+    tray = generate_tray(body)
+    lid = generate_tray(dict(body, tray=dict(body["tray"], lid=True)))
+    w, d, h = tray["stats"]["bbox_mm"]
+    assert tray["stats"]["span"] == 61.2
+    assert lid["stats"]["bbox_mm"] == [w+5, d+5, round(45.6-h+10, 2)]
+    assert len(tray["stats"]["xs"]) == 5 and tray["stats"]["spacing"] == 3
+    assert set(tray["parts"]) == {"ScoreTray", "Sample", "Badges"}
+    _, data = export_tray(body)
+    with zipfile.ZipFile(io.BytesIO(data)) as kit:
+        assert sorted(kit.namelist()) == ["lid_5x20.3mf", "tray_5x20.3mf"]
+        for name in kit.namelist():
+            with zipfile.ZipFile(io.BytesIO(kit.read(name))) as part:
+                model = ET.fromstring(part.read("3D/3dmodel.model"))
+                assert len(model.findall(".//{*}mesh")) == 1
 
     print("ALL TESTS PASSED!")
 

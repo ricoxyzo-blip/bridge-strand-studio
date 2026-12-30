@@ -9,17 +9,17 @@ const PYODIDE_CDNS = [
   "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/",
 ];
 
-const CORE_CACHE_VER = "6";
+const CORE_CACHE_VER = "11";
 const CORE_FILES = [
   "__init__.py",
   "mesh_utils.py",
   "chip_presets.py",
   "chip_generator.py",
   "chip_plate.py",
+    "chip_tray.py",
   "chip_printability.py",
   "exporter_3mf.py",
   "profile_elegoo_cc2_04.json",
-  "profile_bambu_a1m_04.json",
 ];
 
 // Mirror of core/chip_text.py FONT_PRESETS so presets return instantly without loading matplotlib
@@ -118,7 +118,8 @@ from core.chip_presets import (
     default_chip_spec,
 )
 from core.chip_generator import generate_chip_model
-from core.chip_plate import generate_mixed_plate
+from core.chip_plate import generate_mixed_plate, export_mix_zip
+from core.chip_tray import generate_tray, export_tray
 from core.chip_printability import check_chip_printability, auto_fix_layers, auto_optimize_spec
 from core.mesh_utils import mesh_to_stl_bytes
 from core.exporter_3mf import mesh_to_3mf_bytes
@@ -176,16 +177,23 @@ def wasm_presets():
 
 def wasm_generate(body_json):
     body = json.loads(body_json)
-    res = generate_chip_model(body)
+    res = generate_chip_model(body, preview_batch=True)
     rep = check_chip_printability(body)
     res["stats"]["recommend_arachne"] = rep["recommend_arachne"]
     return _pack_multipart_bundle(res["parts"], res["part_colors"], {"stats": res["stats"], "printability": rep})
+
+def wasm_generate_tray(body_json):
+    res = generate_tray(json.loads(body_json))
+    return _pack_multipart_bundle(res["parts"], res["part_colors"], {"stats": res["stats"]})
+
+def wasm_export_tray(body_json):
+    return export_tray(json.loads(body_json))
 
 def wasm_generate_plate(body_json):
     body = json.loads(body_json)
     chips = body.get("chips") or []
     printer_profile = str(body.get("printer_profile", "elegoo_cc"))
-    res = generate_mixed_plate(chips, printer_profile=printer_profile)
+    res = generate_mixed_plate(chips, printer_profile=printer_profile, preview_batch=True)
     return _pack_multipart_bundle(res["parts"], res["part_colors"], {"stats": res["stats"]})
 
 def wasm_autofix(body_json):
@@ -255,21 +263,24 @@ def wasm_export_3mf(body_json):
 
 def wasm_export_plate_3mf(body_json):
     body = json.loads(body_json)
+    if body.get("all_plates"):
+        return export_mix_zip(body)
     chips = body.get("chips") or []
     printer_profile = str(body.get("printer_profile", "elegoo_cc"))
     thumb_b64 = body.get("thumbnail_png_b64")
     thumb_bytes = base64.b64decode(thumb_b64.split(",")[-1]) if isinstance(thumb_b64, str) and thumb_b64 else None
     res = generate_mixed_plate(chips, printer_profile=printer_profile)
-    fname = f"chip_plate_mix_{len(chips)}pcs.3mf"
+    fname = f"chip_plate_mix_{res['stats']['plate_count']}pcs.3mf"
     data = mesh_to_3mf_bytes(
         res["verts"],
         res["tris"],
-        model_name=f"ChipStudio_Plate_{len(chips)}",
+        model_name=f"ChipStudio_Plate_{res['stats']['plate_count']}",
         slicer_profile=res["slicer_profile"],
         parts=res["parts"],
         part_colors=res["part_colors"],
         multicolor=len(res["parts"]) > 1,
         printer_profile=printer_profile,
+        recipe_json=body.get("recipe_json"),
         thumbnail_png=thumb_bytes,
     )
     return fname, data
@@ -278,6 +289,8 @@ def wasm_export_stl(body_json):
     body = json.loads(body_json)
     split_colors = bool(body.get("split_colors", False))
     res = generate_chip_model(body)
+    if not res["stats"]["bed_fit"]:
+        raise ValueError("请逐盘导出 STL")
     d_mm = int(round(float(body.get("diameter_mm", 40))))
     plate_count = int(body.get("plate_count", 1))
     if split_colors and len(res["parts"]) > 1:
@@ -374,8 +387,8 @@ self.onmessage = async (ev) => {
       self.postMessage({ id, ok: true, kind: "binary", data: buf }, [buf]);
       return;
     }
-    if (route === "generate-plate") {
-      const buf = pyBytesToArrayBuffer(py.globals.get("wasm_generate_plate")(bodyJson));
+    if (route === "generate-plate" || route === "generate-tray") {
+      const buf = pyBytesToArrayBuffer(py.globals.get(route === "generate-tray" ? "wasm_generate_tray" : "wasm_generate_plate")(bodyJson));
       self.postMessage({ id, ok: true, kind: "binary", data: buf }, [buf]);
       return;
     }
@@ -395,8 +408,8 @@ self.onmessage = async (ev) => {
       self.postMessage({ id, ok: true, kind: "json", data: JSON.parse(jsonStr) });
       return;
     }
-    if (route === "export/3mf" || route === "export/plate-3mf") {
-      const fnName = route === "export/3mf" ? "wasm_export_3mf" : "wasm_export_plate_3mf";
+    if (route === "export/3mf" || route === "export/plate-3mf" || route === "export/tray-3mf") {
+      const fnName = route === "export/tray-3mf" ? "wasm_export_tray" : route === "export/3mf" ? "wasm_export_3mf" : "wasm_export_plate_3mf";
       const tupleProxy = py.globals.get(fnName)(bodyJson);
       const fname = String(tupleProxy.get(0));
       const pyBytes = tupleProxy.get(1);
@@ -405,7 +418,7 @@ self.onmessage = async (ev) => {
       self.postMessage({
         id, ok: true, kind: "file",
         filename: fname,
-        mime: "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+        mime: fname.endsWith(".zip") ? "application/zip" : "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
         data: buf,
       }, [buf]);
       return;

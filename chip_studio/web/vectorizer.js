@@ -127,13 +127,15 @@ function simplifyClosedRing(ring, eps) {
 function smoothClosedRing(ring, iterations = 2) {
   let pts = ring;
   for (let it = 0; it < iterations; it++) {
-    if (pts.length < 4 || pts.length > 900) break;
+    if (pts.length < 3) break;
     const out = new Array(pts.length * 2);
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i];
       const b = pts[(i + 1) % pts.length];
-      out[i * 2] = [0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]];
-      out[i * 2 + 1] = [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]];
+      // Limit the cut on long edges so a straight-sided logo keeps its corners.
+      const t = Math.min(0.25, 3 / Math.hypot(b[0] - a[0], b[1] - a[1]));
+      out[i * 2] = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+      out[i * 2 + 1] = [b[0] + t * (a[0] - b[0]), b[1] + t * (a[1] - b[1])];
     }
     pts = out;
   }
@@ -327,11 +329,11 @@ function maskToSmoothPolygons(binaryMask, w, h, options = {}) {
   // Smooth the scalar mask gently before Marching Squares to avoid jagged pixel steps
   const floatMask = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) floatMask[i] = binaryMask[i] ? 1.0 : 0.0;
-  const blurPasses = smoothLevel <= 0 ? 0 : smoothLevel <= 2 ? 1 : 2;
+  const blurPasses = smoothLevel <= 0 ? 0 : smoothLevel === 1 ? 1 : 3;
   const field = blurPasses > 0 ? blurField(floatMask, w, h, blurPasses) : floatMask;
 
   const rawRings = marchingSquaresContours(field, w, h, 0.50);
-  const eps = smoothLevel <= 0 ? 0.22 : smoothLevel === 1 ? 0.30 : smoothLevel === 2 ? 0.42 : 0.65;
+  const eps = smoothLevel <= 0 ? 0.22 : smoothLevel === 1 ? 0.30 : smoothLevel === 2 ? 0.62 : 0.9;
   const chaikinIter = smoothLevel <= 0 ? 0 : 2;
 
   const rings = [];
@@ -339,7 +341,7 @@ function maskToSmoothPolygons(binaryMask, w, h, options = {}) {
     const a = Math.abs(signedArea(r));
     if (a < minAreaPx) continue;
     let pts = simplifyClosedRing(r, eps);
-    if (chaikinIter > 0 && pts.length <= 900) {
+    if (chaikinIter > 0) {
       pts = smoothClosedRing(pts, chaikinIter);
       // Light collinear cleanup only — NEVER destroy Chaikin curve smoothness!
       pts = simplifyClosedRing(pts, 0.065);
@@ -563,17 +565,16 @@ function detectBackground(data, w, h) {
 }
 
 /**
- * Load an image File/DataURL onto an offscreen analysis canvas (max side 400px so fine CJK glyphs
- * and thin logo details stay crisp without turning into blurry blobs).
+ * Render SVG at analysis resolution and avoid upscaling raster uploads.
  */
-export function loadImageToCanvas(src, maxSide = 640) {
+export function loadImageToCanvas(src, maxSide = 640, vector = false) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
       const w0 = img.naturalWidth || img.width;
       const h0 = img.naturalHeight || img.height;
-      const scale = Math.min(1, maxSide / Math.max(w0, h0));
+      const scale = Math.min(vector ? Infinity : 1, maxSide / Math.max(w0, h0));
       const w = Math.max(16, Math.round(w0 * scale));
       const h = Math.max(16, Math.round(h0 * scale));
       const canvas = document.createElement("canvas");
@@ -581,6 +582,7 @@ export function loadImageToCanvas(src, maxSide = 640) {
       canvas.height = h;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       ctx.clearRect(0, 0, w, h);
+      ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, 0, 0, w, h);
       resolve({ canvas, width: w, height: h, imageData: ctx.getImageData(0, 0, w, h) });
     };
@@ -653,6 +655,32 @@ function buildBorderFloodBgMask(data, w, h, bgRgb, tolSq) {
   return isBg;
 }
 
+// Distance to the nearest foreground pixel in each row, then a circular vertical sweep.
+// Leave room around the original bounds for artwork that touches an edge.
+function roundBorder(mask, w, h, radius, contentBox, targetSizeMm, minAreaPx) {
+  const pad = radius + 2, width = w + 2 * pad, height = h + 2 * pad;
+  const dx = new Uint16Array(width * height).fill(width);
+  for (let y = 0; y < h; y++) {
+    const row = (y + pad) * width;
+    for (let x = 0; x < width; x++) {
+      if (x >= pad && x < pad + w && mask[y * w + x - pad]) dx[row + x] = 0;
+      else if (x) dx[row + x] = dx[row + x - 1] + 1;
+    }
+    for (let i = row + width - 2; i >= row; i--) dx[i] = Math.min(dx[i], dx[i + 1] + 1);
+  }
+  const out = new Uint8Array(dx.length);
+  for (let dy = -radius; dy <= radius; dy++) {
+    const limit = Math.sqrt(radius * radius - dy * dy);
+    for (let i = pad * width; i < (pad + h) * width; i++) {
+      if (dx[i] <= limit) out[i + dy * width] = 1;
+    }
+  }
+  return maskToSmoothPolygons(out, width, height, {
+    smoothLevel: 2, minAreaPx, targetSizeMm,
+    contentBox: { ...contentBox, cx: contentBox.cx + pad, cy: contentBox.cy + pad },
+  });
+}
+
 export function vectorizeImageData(imageData, opts = {}) {
   const {
     mode = "color",          // "color" | "silhouette" | "outline" | "invert"
@@ -677,6 +705,22 @@ export function vectorizeImageData(imageData, opts = {}) {
   // so interior white text/bellies inside the logo are 100% preserved!
   const floodBg = (!bgPickRgb && bgRgb) ? buildBorderFloodBgMask(data, w, h, bgRgb, tolSq) : null;
 
+  // A black-on-white wordmark needs the white inside letters cut out too.
+  // Limit this to two-tone artwork so illustrations keep their enclosed colors.
+  let mono = Boolean(floodBg && (bgRgb.every((c) => c > 225) || bgRgb.every((c) => c < 30)));
+  const lightBg = bgRgb && bgRgb[0] > 128;
+  if (mono) {
+    let gray = 0, ink = 0;
+    for (let i = 0; i < total; i++) {
+      if (floodBg[i] || data[4 * i + 3] < 128) continue;
+      const r = data[4 * i], g = data[4 * i + 1], b = data[4 * i + 2];
+      if (Math.max(r, g, b) - Math.min(r, g, b) > 12) { mono = false; break; }
+      if (g > 40 && g < 215) gray++;
+      else if (lightBg ? g <= 40 : g >= 215) ink++;
+    }
+    mono = mono && ink > 0 && gray < ink * 0.12;
+  }
+
   const fg = new Uint8Array(total);
   const fgPixels = [];
   for (let i = 0; i < total; i++) {
@@ -685,6 +729,7 @@ export function vectorizeImageData(imageData, opts = {}) {
     const b = data[i * 4 + 2];
     const a = data[i * 4 + 3];
     if (a < 128) continue;
+    if (mono && (lightBg ? g >= threshold : g < threshold)) continue;
     if (bgPickRgb) {
       if (colorDistSq(r, g, b, bgPickRgb[0], bgPickRgb[1], bgPickRgb[2]) <= tolSq) continue;
     } else if (floodBg && floodBg[i]) {
@@ -764,26 +809,14 @@ export function vectorizeImageData(imageData, opts = {}) {
           if (Math.hypot(gx, gy) > edgeTh) rawEdge[y * w + x] = 1;
         }
       }
-      // Dilate edge by 2px so line art meets printable thickness
-      const rad = 2;
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          let hit = 0;
-          for (let dy = -rad; dy <= rad && !hit; dy++) {
-            const yy = y + dy;
-            if (yy < 0 || yy >= h) continue;
-            for (let dx = -rad; dx <= rad; dx++) {
-              const xx = x + dx;
-              if (xx < 0 || xx >= w) continue;
-              if (dx * dx + dy * dy <= rad * rad + 0.5 && rawEdge[yy * w + xx]) {
-                hit = 1;
-                break;
-              }
-            }
-          }
-          mask[y * w + x] = hit;
-        }
-      }
+      // Keep traced lines close to 0.5 mm at the default artwork size.
+      const radius = Math.max(1, Math.round(contentBox.maxDim * 0.25 / targetSizeMm) - 1);
+      const paths = roundBorder(rawEdge, w, h, radius, contentBox, targetSizeMm, minAreaPx);
+      return {
+        layers: paths.length ? [{ id: "layer_0", color: "#20242A", paths, pixelRatio: 1.0 }] : [],
+        bgDetected: autoBg.mode,
+        bgColor: bgRgb ? rgbToHex(...bgRgb) : null,
+      };
     }
 
     const useBox = mode === "invert" ? { cx: w * 0.5, cy: h * 0.5, maxDim: Math.max(w, h) } : contentBox;
@@ -801,7 +834,7 @@ export function vectorizeImageData(imageData, opts = {}) {
   }
 
   // ---- Mode A: Clean Flat Color Blocks (multi-color logo / illustration) ----
-  const centers = quantizePalette(fgPixels, maxColors);
+  const centers = quantizePalette(fgPixels, mono ? 1 : maxColors);
   if (!centers.length) {
     return { layers: [], bgDetected: autoBg.mode, bgColor: bgRgb ? rgbToHex(...bgRgb) : null };
   }
@@ -942,8 +975,15 @@ export function vectorizeImageData(imageData, opts = {}) {
     });
   }
 
+  // Optional backing under the artwork, cut from the same foreground as the color layers.
+  let borderPaths;
+  if (opts.includeBorder && layers.length) {
+    const radius = Math.max(1, Math.round(contentBox.maxDim * 0.75 / targetSizeMm));
+    borderPaths = roundBorder(earlierFg, w, h, radius, contentBox, targetSizeMm, minAreaPx);
+  }
   return {
     layers,
+    borderPaths,
     bgDetected: autoBg.mode,
     bgColor: bgRgb ? rgbToHex(...bgRgb) : null,
   };

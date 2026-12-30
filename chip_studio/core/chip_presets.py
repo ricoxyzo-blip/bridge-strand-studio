@@ -138,6 +138,10 @@ RIM_STYLES: List[Dict[str, str]] = [
     {"id": "double_ring", "name": "双条", "desc": "经典双杠"},
     {"id": "sunburst", "name": "放射", "desc": "旋转动感"},
     {"id": "card_pips", "name": "圆点", "desc": "大小节奏"},
+    {"id": "diamonds", "name": "菱格", "desc": "连续菱形"},
+    {"id": "capsules", "name": "圆角窗", "desc": "圆角长条"},
+    {"id": "chevrons", "name": "箭羽", "desc": "环绕箭头"},
+    {"id": "checker", "name": "棋盘格", "desc": "双排交错"},
     {"id": "smooth", "name": "简约", "desc": "纯色外环"},
 ]
 
@@ -164,8 +168,6 @@ CRAFT_MODES: List[Dict[str, str]] = [
 
 PRINTER_PROFILES: List[Dict[str, Any]] = [
     {"id": "elegoo_cc", "name": "Elegoo CC2", "bed_mm": 256, "desc": "256×256mm"},
-    {"id": "a1_mini", "name": "A1 mini", "bed_mm": 180, "desc": "180×180mm"},
-    {"id": "bambu_p1s", "name": "Bambu P1S/X1C", "bed_mm": 256, "desc": "256×256mm"},
 ]
 
 

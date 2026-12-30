@@ -124,7 +124,7 @@ function isFatalPyodideError(msg) {
 
 function ensureWorker() {
   if (worker) return worker;
-  worker = new Worker("./py_worker.js?v=6");
+  worker = new Worker("./py_worker.js?v=9");
   worker.onmessage = (ev) => {
     const msg = ev.data || {};
     if (msg.type === "progress") {

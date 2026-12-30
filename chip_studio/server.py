@@ -37,7 +37,8 @@ from core.chip_presets import (
     default_chip_spec,
 )
 from core.chip_generator import generate_chip_model
-from core.chip_plate import generate_mixed_plate
+from core.chip_plate import generate_mixed_plate, export_mix_zip
+from core.chip_tray import generate_tray, export_tray
 from core.chip_printability import check_chip_printability, auto_fix_layers, auto_optimize_spec
 from core.chip_text import FONT_PRESETS, render_text_vector_paths
 from core.mesh_utils import mesh_to_stl_bytes
@@ -227,7 +228,7 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/generate":
-                res = generate_chip_model(body)
+                res = generate_chip_model(body, preview_batch=True)
                 rep = check_chip_printability(body)
                 # Always pass Arachne suggestion into stats so export preview matches
                 res["stats"]["recommend_arachne"] = rep["recommend_arachne"]
@@ -239,10 +240,22 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
                 self._send_bytes(bundle, "application/octet-stream")
                 return
 
+            if path == "/api/generate-tray":
+                res = generate_tray(body)
+                bundle = pack_multipart_bundle(res["parts"], res["part_colors"], {"stats": res["stats"]})
+                self._send_bytes(bundle, "application/octet-stream")
+                return
+
+            if path == "/api/export/tray-3mf":
+                fname, data = export_tray(body)
+                mime = "application/zip" if fname.endswith(".zip") else "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
+                self._send_bytes(data, mime, filename=fname)
+                return
+
             if path == "/api/generate-plate":
                 chips = body.get("chips") or []
                 printer_profile = str(body.get("printer_profile", "elegoo_cc"))
-                res = generate_mixed_plate(chips, printer_profile=printer_profile)
+                res = generate_mixed_plate(chips, printer_profile=printer_profile, preview_batch=True)
                 bundle = pack_multipart_bundle(
                     res["parts"],
                     res["part_colors"],
@@ -263,21 +276,26 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/export/plate-3mf":
+                if body.get("all_plates"):
+                    fname, data = export_mix_zip(body)
+                    self._send_bytes(data, "application/zip", filename=fname)
+                    return
                 chips = body.get("chips") or []
                 printer_profile = str(body.get("printer_profile", "elegoo_cc"))
                 thumb_b64 = body.get("thumbnail_png_b64")
                 thumb_bytes = base64.b64decode(thumb_b64.split(",")[-1]) if isinstance(thumb_b64, str) and thumb_b64 else None
                 res = generate_mixed_plate(chips, printer_profile=printer_profile)
-                fname = f"chip_plate_mix_{len(chips)}pcs.3mf"
+                fname = f"chip_plate_mix_{res['stats']['plate_count']}pcs.3mf"
                 data = mesh_to_3mf_bytes(
                     res["verts"],
                     res["tris"],
-                    model_name=f"ChipStudio_Plate_{len(chips)}",
+                    model_name=f"ChipStudio_Plate_{res['stats']['plate_count']}",
                     slicer_profile=res["slicer_profile"],
                     parts=res["parts"],
                     part_colors=res["part_colors"],
                     multicolor=len(res["parts"]) > 1,
                     printer_profile=printer_profile,
+                    recipe_json=body.get("recipe_json"),
                     thumbnail_png=thumb_bytes,
                 )
                 self._send_bytes(data, "application/vnd.ms-package.3dmanufacturing-3dmodel+xml", filename=fname)
@@ -325,6 +343,8 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
             if path == "/api/export/stl":
                 split_colors = bool(body.get("split_colors", False))
                 res = generate_chip_model(body)
+                if not res["stats"]["bed_fit"]:
+                    raise ValueError("请逐盘导出 STL")
                 d_mm = int(round(float(body.get("diameter_mm", 40))))
                 plate_count = int(body.get("plate_count", 1))
                 if split_colors and len(res["parts"]) > 1:

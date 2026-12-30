@@ -629,7 +629,10 @@ def estimate_print_metrics(
         all_maxs.append(pv.max(axis=0))
 
         key = str(name).lower()
-        if "strand" in key:
+        if key.startswith("slot_"):
+            fill_factor = 1.0
+            solid_vol_mm3 += vol_mm3
+        elif "strand" in key:
             fill_factor = 1.0
             strand_vol_mm3 += vol_mm3
         elif "sacrificial" in key:
@@ -663,9 +666,7 @@ def estimate_print_metrics(
         bx, by, bz = 0.0, 0.0, 0.0
 
     max_xy = max(bx, by)
-    if max_xy <= 180.0 and bz <= 180.0:
-        plate_fit = "A1 mini (180mm)"
-    elif max_xy <= 256.0 and bz <= 256.0:
+    if max_xy <= 256.0 and bz <= 256.0:
         plate_fit = "Standard (256mm)"
     else:
         plate_fit = "Large (>256mm)"

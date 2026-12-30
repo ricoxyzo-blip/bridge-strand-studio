@@ -57,39 +57,6 @@ PART_DISPLAY_NAMES = {
 
 def _get_slicer_identity(printer_profile: str = "elegoo_cc") -> Dict[str, Any]:
     """Return slicer/printer metadata matching real ElegooSlicer / BambuStudio 3MF exports."""
-    prof = (printer_profile or "elegoo_cc").strip().lower()
-    if prof == "a1_mini":
-        return {
-            "family": "bambu",
-            "profile_file": "profile_bambu_a1m_04.json",
-            "application": "BambuStudio-02.00.00.00",
-            "client_version": "02.00.00.00",
-            "client_name": None,
-            "orca_version": None,
-            "cfg_version": "02.00.00.00",
-            "printer_model": "Bambu Lab A1 mini",
-            "printer_settings_id": "Bambu Lab A1 mini 0.4 nozzle",
-            "print_settings_id": "0.20mm Standard @BBL A1M",
-            "filament_settings_id": "Bambu PLA Basic @BBL A1M",
-            "printable_area": ["0x0", "180x0", "180x180", "0x180"],
-            "bed_center": (90, 90, 0),
-        }
-    if prof == "bambu_p1s":
-        return {
-            "family": "bambu",
-            "profile_file": "profile_bambu_a1m_04.json",
-            "application": "BambuStudio-02.00.00.00",
-            "client_version": "02.00.00.00",
-            "client_name": None,
-            "orca_version": None,
-            "cfg_version": "02.00.00.00",
-            "printer_model": "Bambu Lab P1S",
-            "printer_settings_id": "Bambu Lab P1S 0.4 nozzle",
-            "print_settings_id": "0.20mm Standard @BBL X1C",
-            "filament_settings_id": "Bambu PLA Basic @BBL X1C",
-            "printable_area": ["0x0", "256x0", "256x256", "0x256"],
-            "bed_center": (128, 128, 0),
-        }
     return {
         "family": "elegoo",
         "profile_file": "profile_elegoo_cc2_04.json",
@@ -154,7 +121,7 @@ def _append_mesh_xml(lines: List[str], verts: np.ndarray, tris: np.ndarray, shif
     lines.append('   <mesh>')
     lines.append('    <vertices>')
     lines.extend(
-        f'     <vertex x="{x:.4f}" y="{y:.4f}" z="{z:.4f}"/>'
+        f'     <vertex x="{x:.6f}" y="{y:.6f}" z="{z:.6f}"/>'
         for x, y, z in v_shifted.tolist()
     )
     lines.append('    </vertices>')
@@ -342,8 +309,8 @@ def _build_project_settings(
     nozzle_f = float(slicer_profile.get("nozzle_mm", 0.4))
     is_02 = abs(nozzle_f - 0.2) < 0.05
     line_w = "0.22" if is_02 else "0.42"
-    init_line_w = "0.25" if is_02 else "0.5"
-    inner_line_w = "0.24" if is_02 else "0.45"
+    init_line_w = "0.3" if is_02 else "0.5"
+    inner_line_w = "0.22" if is_02 else "0.45"
     bed_type_str = "Smooth PEI Plate" if slicer_profile.get("back_plate_type") == "smooth_plate" else "Textured PEI Plate"
     ironing_type = str(slicer_profile.get("ironing_type", "top"))
     ironing_flow = str(slicer_profile.get("ironing_flow", "10%"))
@@ -360,7 +327,7 @@ def _build_project_settings(
         "printer_model": ident["printer_model"],
         "printer_variant": "0.2" if is_02 else "0.4",
         "printer_settings_id": ident["printer_settings_id"].replace("0.4 nozzle", "0.2 nozzle") if is_02 else ident["printer_settings_id"],
-        "print_settings_id": ident["print_settings_id"].replace("0.20mm", "0.10mm") if is_02 else ident["print_settings_id"],
+        "print_settings_id": ident["print_settings_id"].replace("0.20mm", "0.10mm").replace("0.4 nozzle", "0.2 nozzle") if is_02 else ident["print_settings_id"],
         "filament_settings_id": [ident["filament_settings_id"]] * n_fil,
         "printable_area": ident["printable_area"],
         "curr_bed_type": bed_type_str,
@@ -400,7 +367,9 @@ def _build_project_settings(
         "reduce_crossing_wall": "1",
         "enable_support": sup,
         "enable_prime_tower": "1" if n_fil > 1 else "0",
-        "prime_tower_width": "25",
+        "prime_tower_width": slicer_profile.get("tower_width", "25"),
+        "wipe_tower_y": [slicer_profile.get("tower_y", "227.972")],
+        "wipe_tower_x": [slicer_profile.get("tower_x", "165")],
         "flush_into_infill": str(slicer_profile.get("flush_into_infill", 0)),
         "brim_type": brim_type,
         "brim_width": brim_w,
@@ -425,6 +394,15 @@ def _build_project_settings(
             "wipe",
         ],
     }
+    if is_02:
+        overrides.update({
+            "internal_solid_infill_line_width": line_w, "support_line_width": line_w,
+            "min_layer_height": ["0.06"], "max_layer_height": ["0.14"],
+            "retraction_length": ["0.5"], "retraction_minimum_travel": ["0.4"],
+            "wipe_distance": ["0.8"], "upward_compatible_machine": [],
+        })
+    overrides["print_compatible_printers"] = [overrides["printer_settings_id"]]
+    overrides["default_print_profile"] = overrides["print_settings_id"]
     cfg.update(overrides)
     return json.dumps(cfg, indent=4).encode("utf-8")
 
@@ -437,7 +415,6 @@ def _build_model_settings(
     slicer_profile: Optional[Dict[str, Any]] = None,
     sacrificial_part_ids: Optional[set[int]] = None,
     printer_profile: str = "elegoo_cc",
-    filament_count: int = 1,
 ) -> bytes:
     """
     Build Bambu Studio / OrcaSlicer / ElegooSlicer Metadata/model_settings.config.
@@ -449,7 +426,6 @@ def _build_model_settings(
     sac_disp = _display_part_name("sacrificial_wall")
     ext_sac_disp = _display_part_name("ext_sacrificial_wall")
     bx, by, bz = _get_printer_bed_center(printer_profile)
-    filament_maps = " ".join(["1"] * max(1, filament_count))
     safe_model = _xml_attr(model_name)
     if not part_specs:
         part_specs = [(asm_id, model_name, face_count, 1)]
@@ -481,18 +457,6 @@ def _build_model_settings(
     <metadata face_count="{face_count}"/>
 {parts_xml}
   </object>
-  <plate>
-    <metadata key="plater_id" value="1"/>
-    <metadata key="plater_name" value="{safe_model}"/>
-    <metadata key="locked" value="false"/>
-    <metadata key="filament_map_mode" value="Auto For Flush"/>
-    <metadata key="filament_maps" value="{filament_maps}"/>
-    <model_instance>
-      <metadata key="object_id" value="{asm_id}"/>
-      <metadata key="instance_id" value="0"/>
-      <metadata key="identify_id" value="101"/>
-    </model_instance>
-  </plate>
   <assemble>
     <assemble_item object_id="{asm_id}" instance_id="0" transform="1 0 0 0 1 0 0 0 1 {bx} {by} {bz}" offset="0 0 0"/>
   </assemble>
@@ -580,6 +544,26 @@ def mesh_to_3mf_bytes(
             if pv is not None and pt is not None and len(pv) > 0 and len(pt) > 0:
                 valid_parts.append((str(pname), pv, pt))
 
+    if profile.get("bed_fit") is False:
+        raise ValueError("排版超出 CC2 可用打印区，请减少数量或分盘")
+    if valid_parts and multicolor and len(set((part_colors or {}).values())) > 1:
+        lo = np.min([v[:, :2].min(axis=0) for _, v, _ in valid_parts], axis=0)
+        hi = np.max([v[:, :2].max(axis=0) for _, v, _ in valid_parts], axis=0)
+        width, height = hi - lo
+        if len(set(part_colors.values())) >= 3:
+            # Extra changes grow the tower in Y. Use the rear free area on small
+            # plates and spread the purge across a wider tower on crowded ones.
+            if max(width, height) <= 100:
+                profile = dict(profile, tower_y="190", tower_width="45")
+            else:
+                profile = dict(profile, tower_x="16", tower_y="226", tower_width="80")
+        elif max(width, height) > 176:
+            profile = dict(profile, tower_x="16")
+        if height > 176 and width <= 176:
+            # Keep the narrow axis facing the tower even when the slicer recenters.
+            valid_parts = [(name, np.column_stack((-v[:, 1], v[:, 0], v[:, 2])), t)
+                           for name, v, t in valid_parts]
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         z.writestr("[Content_Types].xml", CONTENT_TYPES_XML)
@@ -649,23 +633,26 @@ def mesh_to_3mf_bytes(
                     slicer_profile=profile,
                     sacrificial_part_ids=sacrificial_part_ids,
                     printer_profile=printer_profile,
-                    filament_count=len(filament_palette),
                 ),
             )
             z.writestr("Metadata/slice_info.config", _build_slice_info(printer_profile=printer_profile))
+            pauses = profile.get("pauses") or []
             if profile.get("pause_z_mm"):
-                pz = float(profile["pause_z_mm"])
-                cmode = profile.get("cavity_mode")
-                c_label = "NFC" if cmode == "nfc" else ("Coin" if cmode == "coin" else "Magnet")
+                pauses = [(profile["pause_z_mm"], profile["cavity_mode"])]
+            if pauses:
+                labels = {"nfc": "NFC", "magnet": "Magnet", "coin": "Coin"}
+                grouped = {}
+                for z_mm, kind in pauses:
+                    grouped.setdefault(round(z_mm, 2), set()).add(labels[kind])
+                layers = "".join(
+                    f'  <layer top_z="{z:.2f}" type="1" extruder="0" color="" extra="Insert {", ".join(sorted(kinds))}" gcode="M600"/>\n'
+                    for z, kinds in sorted(grouped.items())
+                )
+                mode = "MultiExtruder" if len(filament_palette) > 1 else "SingleExtruder"
                 pause_xml = (
                     '<?xml version="1.0" encoding="utf-8"?>\n'
-                    "<custom_gcodes_per_print_z>\n"
-                    " <plate>\n"
-                    '  <plate_info id="1"/>\n'
-                    f'  <layer top_z="{pz:.2f}" type="1" extruder="0" color="" extra="Insert {c_label}" gcode="pause_print"/>\n'
-                    " </plate>\n"
-                    ' <mode value="SingleExtruder"/>\n'
-                    "</custom_gcodes_per_print_z>\n"
+                    '<custom_gcodes_per_layer>\n <plate>\n  <plate_info id="1"/>\n'
+                    f'{layers}  <mode value="{mode}"/>\n </plate>\n</custom_gcodes_per_layer>\n'
                 )
                 z.writestr("Metadata/custom_gcode_per_layer.xml", pause_xml)
             thumb = thumbnail_png or _render_3mf_thumbnail_png(valid_parts, part_colors, size=512)

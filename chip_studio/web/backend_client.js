@@ -93,6 +93,10 @@ export const STATIC_PRESETS_FALLBACK = {
     magnet_height_mm: 1.2,
     coin_diameter_mm: 25.4,
     coin_height_mm: 1.9,
+    washer_diameter_mm: 24.4,
+    washer_height_mm: 2.0,
+    custom_diameter_mm: 22.0,
+    custom_height_mm: 2.0,
     plate_count: 1,
     printer_profile: "elegoo_cc",
     back_plate_type: "textured_pei",
@@ -124,7 +128,7 @@ function isFatalPyodideError(msg) {
 
 function ensureWorker() {
   if (worker) return worker;
-  worker = new Worker("./py_worker.js?v=11");
+  worker = new Worker("./py_worker.js?v=14");
   worker.onmessage = (ev) => {
     const msg = ev.data || {};
     if (msg.type === "progress") {

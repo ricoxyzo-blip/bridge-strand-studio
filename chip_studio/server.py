@@ -331,6 +331,10 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
                     cav_suffix = f"_Magnet_L{pause_layer}pause"
                 elif cav_mode == "coin" and pause_layer:
                     cav_suffix = f"_Coin_L{pause_layer}pause"
+                elif cav_mode == "washer" and pause_layer:
+                    cav_suffix = f"_Washer_L{pause_layer}pause"
+                elif cav_mode == "custom" and pause_layer:
+                    cav_suffix = f"_Metal_L{pause_layer}pause"
                 fname = f"chip_{d_mm}mm_{rim_mode}{cav_suffix}_x{plate_count}.3mf" if plate_count > 1 else f"chip_{d_mm}mm_{rim_mode}{cav_suffix}.3mf"
                 thumb_b64 = body.get("thumbnail_png_b64")
                 thumb_bytes = base64.b64decode(thumb_b64.split(",")[-1]) if isinstance(thumb_b64, str) and thumb_b64 else None

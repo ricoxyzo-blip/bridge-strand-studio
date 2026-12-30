@@ -6,7 +6,8 @@ import zipfile
 from core.mesh_utils import snap_to_layer
 
 import numpy as np
-from shapely.geometry import Point, box
+from shapely import affinity
+from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
 from core.chip_generator import _merge_meshes, build_chip_outline, extrude_geom, generate_chip_model
@@ -48,8 +49,182 @@ def _tier(bottom, top, z0, z1, caps):
     return [(verts, tris[mask]), (v, t[(v[t, 2] == z1).all(axis=1)])]
 
 
+def _generate_clicker(body):
+    """MX mechanical-switch MakerChip Fidget Clicker (experimental, 100% support-free)."""
+    opts = body.get("tray") or {}
+    spec = dict(body["spec"], plate_count=1, front_layers=[], back_layers=[])
+    chip = generate_chip_model(spec)["stats"]
+    diameter, _, thick = chip["bbox_mm"]
+    chip_d = max(28.0, min(58.0, float(diameter)))
+    fit = str(opts.get("fit") or "standard").lower()
+    if fit not in FIT_CLEARANCES:
+        fit = "standard"
+    clearance = FIT_CLEARANCES[fit]
+    subpart = str(opts.get("subpart") or "loaded")
+    color = str(opts.get("color") or "#326C65")
+
+    r_out = round(max(chip_d * 0.5 + 2.2, 18.5), 2)
+    outer = Point(0, 0).buffer(r_out, resolution=64)
+    # Standard Cherry MX switch cutout: 14.0mm nominal + 0.20mm FDM clearance = 14.2mm
+    mx_cut = box(-7.1, -7.1, 7.1, 7.1)
+    plate_ring = outer.difference(mx_cut)
+    inner_r = round(max(12.2, r_out - 2.6), 2)
+    skirt_ring = outer.difference(Point(0, 0).buffer(inner_r, resolution=64))
+    base_h = 14.8
+    base_layers = _tier(plate_ring, skirt_ring, 0.0, 1.6, True) + _tier(skirt_ring, None, 1.6, base_h, False)
+    bv, bt = _merge_meshes(base_layers)
+    bv, bidx = np.unique(bv.round(6), axis=0, return_inverse=True)
+    bt = bidx.reshape(-1)[bt]
+
+    # MX cross-stem bonding adapter cap (printed flat side down, + stem rising up, 0 overhangs!)
+    cap_r = round(max(13.5, chip_d * 0.5 - 1.2), 2)
+    cap_disc = Point(0, 0).buffer(cap_r, resolution=64)
+    stem_pad = 0.05 if fit == "tight" else (0.12 if fit == "standard" else 0.20)
+    cw_long = 4.10 + stem_pad
+    cw_short = 1.30 + stem_pad
+    cross = unary_union([
+        box(-cw_long * 0.5, -cw_short * 0.5, cw_long * 0.5, cw_short * 0.5),
+        box(-cw_short * 0.5, -cw_long * 0.5, cw_short * 0.5, cw_long * 0.5),
+    ])
+    hub = Point(0, 0).buffer(3.35, resolution=48).difference(cross)
+    cap_h = 5.8
+    cap_layers = _tier(cap_disc, hub, 0.0, 1.6, True) + _tier(hub, None, 1.6, cap_h, False)
+    cv, ct = _merge_meshes(cap_layers)
+    cv, cidx = np.unique(cv.round(6), axis=0, return_inverse=True)
+    ct = cidx.reshape(-1)[ct]
+
+    if subpart == "cap":
+        parts = {"ScoreTray": (cv, ct)}
+        colors = {"ScoreTray": color}
+        bbox = [round(cap_r * 2, 2), round(cap_r * 2, 2), cap_h]
+    elif subpart == "base":
+        parts = {"ScoreTray": (bv, bt)}
+        colors = {"ScoreTray": color}
+        bbox = [round(r_out * 2, 2), round(r_out * 2, 2), base_h]
+    else:
+        # Assembled tabletop preview: flip base upright (plate at top), show MX stem stub + floating chip cap
+        bv_up = bv.copy()
+        bv_up[:, 2] = base_h - bv_up[:, 2]
+        bv_up[:, 1] = -bv_up[:, 1]
+        cv_up = cv.copy()
+        cv_up[:, 2] = base_h + 9.2 - cv_up[:, 2]
+        cv_up[:, 1] = -cv_up[:, 1]
+        outline, hole, _, _ = build_chip_outline(float(spec.get("diameter_mm", 40)) / 2,
+            spec.get("hole_style", "none"), float(spec.get("hole_diameter_mm", 3.6)),
+            seg_res=32, outline=spec.get("outline", "circle"))
+        shape = outline.difference(hole) if hole is not None else outline
+        sv, st_tris = extrude_geom(shape.simplify(0.05), base_h + 9.3, base_h + 9.3 + thick)
+        parts = {"ScoreTray": (bv_up, bt), "Cap": (cv_up, ct), "ChipPreview": (sv, st_tris)}
+        colors = {"ScoreTray": color, "Cap": "#C99B3B", "ChipPreview": "#EFE8CC"}
+        bbox = [round(r_out * 2, 2), round(r_out * 2, 2), round(base_h + 9.3 + thick, 2)]
+
+    stats = dict(
+        mode="clicker",
+        subpart=subpart,
+        bbox_mm=bbox,
+        chip_mm=[round(chip_d, 2), round(thick, 3)],
+        fit=fit,
+        clearance_mm=clearance,
+        mx_cutout_mm="14.2 × 14.2",
+        experimental=True,
+    )
+    return dict(parts=parts, part_colors=colors, stats=stats)
+
+
+def _generate_stand(body):
+    """Minimalist 14-degree Collector Display Stand (1-slot or 3-slot terraced, support-free)."""
+    opts = body.get("tray") or {}
+    spec = dict(body["spec"], plate_count=1, front_layers=[], back_layers=[])
+    chip = generate_chip_model(spec)["stats"]
+    diameter, length, thick = chip["bbox_mm"]
+    chip_d = max(28.0, min(64.0, float(diameter)))
+    slots = 3 if int(opts.get("stand_slots", 1)) >= 3 else 1
+    fit = str(opts.get("fit") or "standard").lower()
+    if fit not in FIT_CLEARANCES:
+        fit = "standard"
+    clearance = FIT_CLEARANCES[fit]
+    color = str(opts.get("color") or "#326C65")
+    preview = bool(opts.get("preview", False))
+
+    slot_w = round(thick + max(0.30, clearance * 1.6), 2)
+    stand_w = round(max(28.0, chip_d * (0.76 if slots == 3 else 0.72)), 1)
+    tilt_deg = 14.0
+
+    def _slot_cut(cx, cy, depth_mm=10.5):
+        rect = box(-slot_w * 0.5, 0.0, slot_w * 0.5, depth_mm + 4.0)
+        rot = affinity.rotate(rect, -tilt_deg, origin=(0.0, 0.0))
+        return affinity.translate(rot, xoff=cx, yoff=cy)
+
+    if slots == 1:
+        body_2d = Polygon([(-13.5, 0.0), (14.5, 0.0), (14.5, 14.0), (4.5, 14.5), (-13.5, 8.8)])
+        profile = body_2d.buffer(-1.2).buffer(1.2)
+        profile = profile.difference(_slot_cut(-1.0, 3.6, 11.0))
+        slot_centers = [(-1.0, 3.6)]
+        depth_mm = 28.0
+        height_mm = 14.5
+    else:
+        step1 = Polygon([(-27.0, 0.0), (-6.0, 0.0), (-6.0, 12.5), (-27.0, 9.2)])
+        step2 = Polygon([(-9.0, 0.0), (11.0, 0.0), (11.0, 21.5), (-9.0, 18.2)])
+        step3 = Polygon([(8.0, 0.0), (28.0, 0.0), (28.0, 30.5), (8.0, 27.2)])
+        profile = unary_union([step1, step2, step3]).buffer(-1.0).buffer(1.0)
+        slot_centers = [(-17.0, 3.5), (1.0, 12.2), (18.5, 21.0)]
+        cuts = unary_union([_slot_cut(cx, cy, 11.0) for cx, cy in slot_centers])
+        profile = profile.difference(cuts)
+        depth_mm = 55.0
+        height_mm = 30.5
+
+    # Extrude 2D side profile (x=depth, y=height) along stand width, then cyclic-swap (x,y,z)->(z,x,y)
+    # Cyclic permutation has det = +1, preserving strict outward CCW normals with Z=0 flat on desk!
+    v_raw, t_raw = extrude_geom(profile, -stand_w * 0.5, stand_w * 0.5)
+    v = v_raw[:, [2, 0, 1]]
+    verts, idx = np.unique(v.round(6), axis=0, return_inverse=True)
+    tris = idx.reshape(-1)[t_raw]
+
+    parts = {"ScoreTray": (verts, tris)}
+    colors = {"ScoreTray": color}
+    if preview:
+        outline, hole, _, _ = build_chip_outline(float(spec.get("diameter_mm", 40)) / 2,
+            spec.get("hole_style", "none"), float(spec.get("hole_diameter_mm", 3.6)),
+            seg_res=28, outline=spec.get("outline", "circle"))
+        shape = outline.difference(hole) if hole is not None else outline
+        sv0, st0 = extrude_geom(shape.simplify(0.05), -thick * 0.5, thick * 0.5)
+        # Chip initially lies in XY; map chip plane to stand XZ plane tilted back 14 deg
+        rad = np.radians(tilt_deg)
+        c_ang, s_ang = np.cos(rad), np.sin(rad)
+        r_bottom = -outline.bounds[1]
+        chip_meshes = []
+        for cx, cy in slot_centers:
+            # Local chip coords: X_chip -> X_stand, Y_chip -> up along tilt, Z_chip -> slot thickness
+            px = sv0[:, 0]
+            py_local = sv0[:, 2]
+            pz_local = sv0[:, 1] + r_bottom
+            y_world = cx + py_local * c_ang + pz_local * s_ang
+            z_world = cy - py_local * s_ang + pz_local * c_ang
+            cv = np.column_stack([px, y_world, z_world]).astype(np.float32)
+            # Check orientation: (x, y, z) -> (x, z, y) flips sign, so reverse winding once
+            chip_meshes.append((cv, st0[:, ::-1]))
+        parts["ChipPreview"] = _merge_meshes(chip_meshes)
+        colors["ChipPreview"] = "#EFE8CC"
+
+    stats = dict(
+        mode="stand",
+        stand_slots=slots,
+        bbox_mm=[round(stand_w, 2), round(depth_mm, 2), round(height_mm, 2)],
+        chip_mm=[round(chip_d, 2), round(thick, 3)],
+        slot_width_mm=slot_w,
+        fit=fit,
+        clearance_mm=clearance,
+    )
+    return dict(parts=parts, part_colors=colors, stats=stats)
+
+
 def generate_tray(body):
     opts = body["tray"]
+    mode = str(opts.get("mode") or "tray").lower()
+    if mode == "clicker":
+        return _generate_clicker(body)
+    if mode == "stand":
+        return _generate_stand(body)
     labels = [str(v) for v in opts["labels"]]
     count = int(opts["capacity"])
     if len(labels) not in (2, 3, 4, 5, 6) or not 1 <= count <= 20:
@@ -178,23 +353,55 @@ def generate_tray(body):
 def export_tray(body):
     thumb_b64 = body.get("thumbnail_png_b64")
     thumb_bytes = base64.b64decode(thumb_b64.split(",")[-1]) if isinstance(thumb_b64, str) and thumb_b64 else None
-    if body["tray"].get("set"):
+    tray_opts = body.get("tray") or {}
+    mode = str(tray_opts.get("mode") or "tray").lower()
+    nozzle = float(body["spec"].get("nozzle_mm", 0.4))
+    if mode == "clicker":
+        if tray_opts.get("set"):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                for sub in ("base", "cap"):
+                    archive.writestr(*export_tray(dict(body, tray=dict(tray_opts, subpart=sub, set=False))))
+            return f"makerchip_clicker_{int(round(float(body['spec'].get('diameter_mm', 40))))}mm.zip", data.getvalue()
+        sub = str(tray_opts.get("subpart") or "base")
+        if sub == "loaded":
+            sub = "base"
+        result = _generate_clicker(dict(body, tray=dict(tray_opts, subpart=sub)))
+        v, t = result["parts"]["ScoreTray"]
+        profile = dict(nozzle_mm=nozzle, layer_height=nozzle/2, initial_layer_print_height=nozzle/2,
+                       filament_color=result["part_colors"]["ScoreTray"], brim_type="no_brim", wall_loops=3,
+                       sparse_infill_density="20%", ironing_type="no ironing")
+        data = mesh_to_3mf_bytes(v, t, model_name=f"Clicker_{sub}", parts=result["parts"],
+                                 slicer_profile=profile, recipe_json=body.get("recipe_json"),
+                                 thumbnail_png=thumb_bytes)
+        return f"makerchip_clicker_{sub}.3mf", data
+    if mode == "stand":
+        slots = 3 if int(tray_opts.get("stand_slots", 1)) >= 3 else 1
+        result = _generate_stand(dict(body, tray=dict(tray_opts, preview=False)))
+        v, t = result["parts"]["ScoreTray"]
+        profile = dict(nozzle_mm=nozzle, layer_height=nozzle/2, initial_layer_print_height=nozzle/2,
+                       filament_color=result["part_colors"]["ScoreTray"], brim_type="no_brim", wall_loops=3,
+                       sparse_infill_density="15%", ironing_type="no ironing")
+        data = mesh_to_3mf_bytes(v, t, model_name=f"ChipStand_{slots}", parts=result["parts"],
+                                 slicer_profile=profile, recipe_json=body.get("recipe_json"),
+                                 thumbnail_png=thumb_bytes)
+        return f"chip_display_stand_{slots}slot.3mf", data
+    if tray_opts.get("set"):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:
             for lid in (False, True):
-                archive.writestr(*export_tray(dict(body, tray=dict(body["tray"], lid=lid, set=False, test_ring=False))))
-        return "chip_box_{}x{}.zip".format(len(body["tray"]["labels"]), body["tray"]["capacity"]), data.getvalue()
-    result = generate_tray(dict(body, tray=dict(body["tray"], preview=False)))
+                archive.writestr(*export_tray(dict(body, tray=dict(tray_opts, lid=lid, set=False, test_ring=False))))
+        return "chip_box_{}x{}.zip".format(len(tray_opts["labels"]), tray_opts["capacity"]), data.getvalue()
+    result = generate_tray(dict(body, tray=dict(tray_opts, preview=False)))
     v, t = result["parts"]["ScoreTray"]
-    nozzle = float(body["spec"].get("nozzle_mm", 0.4))
     profile = dict(nozzle_mm=nozzle, layer_height=nozzle/2, initial_layer_print_height=nozzle/2,
                    filament_color=result["part_colors"]["ScoreTray"], brim_type="no_brim", wall_loops=3,
                    sparse_infill_density="15%", ironing_type="no ironing")
     data = mesh_to_3mf_bytes(v, t, model_name="ScoreTray", parts=result["parts"],
                              slicer_profile=profile, recipe_json=body.get("recipe_json"),
                              thumbnail_png=thumb_bytes)
-    if body["tray"].get("test_ring"):
+    if tray_opts.get("test_ring"):
         kind = "fit_test_ring"
     else:
-        kind = "lid" if body["tray"].get("lid") else "tray"
-    return f"{kind}_{len(body['tray']['labels'])}x{body['tray']['capacity']}.3mf", data
+        kind = "lid" if tray_opts.get("lid") else "tray"
+    return f"{kind}_{len(tray_opts['labels'])}x{tray_opts['capacity']}.3mf", data

@@ -1493,18 +1493,18 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
     cavity_mode = str(cfg.get("cavity_mode", "none"))
     if cavity_mode == "none" and cfg.get("nfc_slot"):
         cavity_mode = "nfc"
-    coin_slot = cavity_mode == "coin"
+    heavy_slot = cavity_mode in ("coin", "washer", "custom")
     raw_t = float(cfg.get("thickness_mm", 3.0))
-    total_t = snap_to_layer(max(4.0 if coin_slot else 2.0, min(8.0, raw_t)), lh)
+    total_t = snap_to_layer(max(4.0 if heavy_slot else 2.0, min(8.0, raw_t)), lh)
     inlay_d = snap_to_layer(max(0.4, min(total_t * 0.42, float(cfg.get("inlay_depth_mm", 0.8)))), lh)
     active_cav_d = active_cav_h = 0.0
     if cavity_mode != "none":
-        if cavity_mode not in ("nfc", "magnet", "coin"):
+        if cavity_mode not in ("nfc", "magnet", "coin", "washer", "custom"):
             raise ValueError("未知夹层类型")
-        active_cav_d = float(cfg[cavity_mode + "_diameter_mm"])
-        height = float(cfg[cavity_mode + "_height_mm"])
-        if not 0 < active_cav_d < diameter or not 0 < height <= 8:
-            raise ValueError("夹层尺寸超出筹码范围")
+        active_cav_d = float(cfg.get(cavity_mode + "_diameter_mm", 24.4))
+        height = float(cfg.get(cavity_mode + "_height_mm", 2.0))
+        if not 4.0 <= active_cav_d < diameter - 4.0 or not 0.4 <= height <= 6.0:
+            raise ValueError("夹层尺寸超出筹码安全壁厚范围（请至少保留单边 2mm 实体壁）")
         active_cav_h = math.ceil(height / lh - 1e-7) * lh
         total_t = max(total_t, snap_to_layer(2 * inlay_d + active_cav_h + lh, lh))
     z_bot = inlay_d
@@ -2090,9 +2090,17 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
     print_est["full_swaps"] = full_swaps
     print_est["flush_waste_g"] = flush_waste_g
     print_est["per_chip_waste_g"] = per_chip_waste_g
-    # Rough finished chip weight (PLA solid + optional 6.1g 1-yuan coin)
+    # Rough finished chip weight (PLA solid + optional 1-yuan coin / steel washer / metal core)
     vol_g = print_est["weight_g"] / plate_count
-    print_est["single_chip_g"] = round(vol_g + (6.1 if coin_slot else 0.0), 1)
+    if cavity_mode == "coin":
+        insert_g = 6.1
+    elif cavity_mode in ("washer", "custom") and active_cav_d > 0 and active_cav_h > 0:
+        # Steel washer (~78% fill due to center bore) vs solid metal slug (~7.8 g/cm3)
+        fill_factor = 0.78 if cavity_mode == "washer" else 0.95
+        insert_g = (math.pi * (active_cav_d * 0.5) ** 2 * active_cav_h / 1000.0) * 7.8 * fill_factor
+    else:
+        insert_g = 0.0
+    print_est["single_chip_g"] = round(vol_g + insert_g, 1)
     print_est["total_filament_g"] = round(vol_g * plate_count + flush_waste_g, 1)
 
     # Bed fit check
@@ -2138,9 +2146,7 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
         "wall_loops": 3,
         "top_shell_layers": 5,
         "bottom_shell_layers": 5,
-        "ironing_type": "top" if craft_mode == "flush" else "no ironing",
-        "ironing_flow": "10%",
-        "ironing_speed": "30",
+        "ironing_type": "no ironing",
         "back_plate_type": back_plate_type,
         "filament_color": palette[s_base],
         "filament_type": "PLA",
@@ -2181,7 +2187,7 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
             "cavity_diameter_mm": round(active_cav_d, 1),
             "cavity_height_mm": round(active_cav_h, 2),
             "cavity_mode": cavity_mode,
-            "ironing_enabled": craft_mode == "flush",
+            "ironing_enabled": False,
             "back_plate_type": back_plate_type,
             "chamfer_mm": round(chamfer_mm, 2),
             "edge_profile": edge_profile,

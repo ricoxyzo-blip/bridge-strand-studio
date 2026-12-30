@@ -41,11 +41,12 @@ WEB_FILES = [
     "icons_extra.js",
     "editions.js",
     "qr_gen.js",
+    "font_outline.js",
     "vectorizer.js",
     "showcase_export.js",
 ]
 
-WEB_DIRS = ["logos", "samples"]
+WEB_DIRS = ["logos", "samples", "vendor"]
 
 
 def main() -> None:

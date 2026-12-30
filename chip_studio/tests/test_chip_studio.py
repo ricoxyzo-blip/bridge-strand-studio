@@ -202,7 +202,7 @@ def main():
         ET.fromstring(model_xml)
         proj_cfg = z.read("Metadata/project_settings.config").decode("utf-8")
         assert '"arachne"' in proj_cfg, "Expected Arachne wall_generator in 3MF config"
-        assert '"ironing_type": "top"' in proj_cfg, "Expected top ironing enabled on flush chips"
+        assert '"ironing_type": "no ironing"' in proj_cfg, "Expected ironing disabled in 3MF config"
         assert "Elegoo Centauri Carbon 2" in proj_cfg
 
     # Verify real 0.2mm nozzle slicer profile override
@@ -430,6 +430,53 @@ def main():
         fm = [int(x) for x in cfg_bw["flush_volumes_matrix"]]
         assert fm[0] == 0 and fm[3] == 0 and fm[1] < 240 and fm[2] >= 500, fm
     print("   PASS: 3MF light-before-dark, asymmetric flush matrix & Explorer thumbnail rels")
+
+    # 7) Stage 3: Steel washer / custom metal core cavities + MX Clicker & Collector Display Stand
+    print("7) Testing washer/custom cavities and Clicker/Stand watertight accessories...")
+    for cav_cfg in (
+        {"cavity_mode": "washer", "washer_diameter_mm": 24.4, "washer_height_mm": 2.0},
+        {"cavity_mode": "washer", "washer_diameter_mm": 30.4, "washer_height_mm": 2.5},
+        {"cavity_mode": "custom", "custom_diameter_mm": 22.0, "custom_height_mm": 2.2},
+    ):
+        cw = generate_chip_model({**cav_cfg, "diameter_mm": 40.0})
+        assert cw["stats"]["cavity_mode"] == cav_cfg["cavity_mode"]
+        assert cw["stats"]["nfc_pause_layer"] is not None and cw["stats"]["nfc_pause_layer"] >= 14
+        assert cw["stats"]["body_thickness_mm"] >= 4.0
+
+    def _assert_manifold(v, t, label):
+        assert len(t) > 0, f"Empty mesh: {label}"
+        edges = t[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+        _, counts = np.unique(np.sort(edges), axis=0, return_counts=True)
+        assert np.all(counts == 2), f"{label} non-manifold! bad={(counts != 2).sum()}"
+        assert set(map(tuple, edges)) == set(map(tuple, edges[:, ::-1])), f"{label} inconsistent winding"
+        a, b, c = v[t].transpose(1, 0, 2)
+        vol = float((a * np.cross(b, c)).sum()) / 6.0
+        assert vol > 0.0, f"{label} non-positive signed volume: {vol}"
+
+    # Verify both CPython CDT and Pyodide Earcut fallback on Clicker (base & cap) + Stand (1 & 3 slots)
+    for use_earcut in (False, True):
+        saved_cdt = getattr(_cg.shapely, "constrained_delaunay_triangles", None)
+        if use_earcut and saved_cdt is not None:
+            delattr(_cg.shapely, "constrained_delaunay_triangles")
+        try:
+            tag = "earcut" if use_earcut else "cdt"
+            for sub in ("base", "cap"):
+                ck = generate_tray(dict(spec=dict(diameter_mm=40), tray=dict(mode="clicker", subpart=sub, fit="standard")))
+                _assert_manifold(*ck["parts"]["ScoreTray"], f"clicker_{sub}_{tag}")
+            for sl in (1, 3):
+                st_res = generate_tray(dict(spec=dict(diameter_mm=40), tray=dict(mode="stand", stand_slots=sl, preview=False)))
+                _assert_manifold(*st_res["parts"]["ScoreTray"], f"stand_{sl}_{tag}")
+        finally:
+            if use_earcut and saved_cdt is not None:
+                setattr(_cg.shapely, "constrained_delaunay_triangles", saved_cdt)
+
+    ck_zip_name, ck_zip_bytes = export_tray(dict(spec=dict(diameter_mm=40), tray=dict(mode="clicker", set=True)))
+    assert ck_zip_name.endswith(".zip")
+    with zipfile.ZipFile(io.BytesIO(ck_zip_bytes)) as z:
+        assert len(z.namelist()) == 2 and all(n.endswith(".3mf") for n in z.namelist())
+    st_name, st_bytes = export_tray(dict(spec=dict(diameter_mm=40), tray=dict(mode="stand", stand_slots=3)))
+    assert st_name == "chip_display_stand_3slot.3mf" and len(st_bytes) > 2000
+    print("   PASS: washer/custom cavities + Clicker & 1/3-slot Display Stand (2-manifold CDT & Earcut)")
 
     print("ALL TESTS PASSED!")
 

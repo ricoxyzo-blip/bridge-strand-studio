@@ -353,9 +353,7 @@ def _build_project_settings(
     init_line_w = "0.3" if is_02 else "0.5"
     inner_line_w = "0.22" if is_02 else "0.45"
     bed_type_str = "Smooth PEI Plate" if slicer_profile.get("back_plate_type") == "smooth_plate" else "Textured PEI Plate"
-    ironing_type = str(slicer_profile.get("ironing_type", "top"))
-    ironing_flow = str(slicer_profile.get("ironing_flow", "10%"))
-    ironing_speed = str(slicer_profile.get("ironing_speed", "30"))
+    ironing_type = str(slicer_profile.get("ironing_type", "no ironing"))
 
     overrides = {
         "from": "project",
@@ -385,8 +383,6 @@ def _build_project_settings(
         "top_shell_thickness": "1",
         "bottom_shell_thickness": "1" if int(slicer_profile.get("bottom_shell_layers", 3)) >= 5 else "0.6",
         "ironing_type": ironing_type,
-        "ironing_flow": ironing_flow,
-        "ironing_speed": ironing_speed,
         "top_surface_pattern": "monotonicline",
         "bottom_surface_pattern": "monotonic",
         "infill_wall_overlap": "25%",
@@ -430,7 +426,7 @@ def _build_project_settings(
         "z_hop": ["0.4"],
         "wipe": ["0"],
         "different_settings_to_system": [
-            "layer_height;initial_layer_print_height;wall_generator;detect_thin_wall;outer_wall_speed;bridge_speed;bridge_flow;thick_bridges;reduce_crossing_wall;enable_support;sparse_infill_density;brim_type;brim_width;slice_closing_radius;ironing_type;ironing_flow;ironing_speed",
+            "layer_height;initial_layer_print_height;wall_generator;detect_thin_wall;outer_wall_speed;bridge_speed;bridge_flow;thick_bridges;reduce_crossing_wall;enable_support;sparse_infill_density;brim_type;brim_width;slice_closing_radius;ironing_type",
             *(["nozzle_temperature;nozzle_temperature_initial_layer;additional_cooling_fan_speed"] * n_fil),
             "wipe",
         ],

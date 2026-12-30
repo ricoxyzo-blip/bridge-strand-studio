@@ -4,11 +4,12 @@
  * real rendered thumbnails, unified color slots, direct 3D editing with cutaway,
  * 50-step Undo/Redo, drag-anywhere .3MF/image import, and 1080x1080 showcase PNG.
  */
-import { createStudioViewer } from "./webgl_viewer_core.js?v=27";
+import { createStudioViewer } from "./webgl_viewer_core.js?v=28";
 import { BUILTIN_ICONS } from "./icons_library.js?v=5";
 import { EXTRA_ICONS } from "./icons_extra.js?v=24";
 import { qrToVectorPaths } from "./qr_gen.js?v=3";
-import { renderShowcaseCardPng } from "./showcase_export.js?v=15";
+import { outlineTextOpentype } from "./font_outline.js?v=1";
+import { renderShowcaseCardPng } from "./showcase_export.js?v=16";
 import {
   initBackend,
   getBackendMode,
@@ -16,7 +17,7 @@ import {
   apiPostJson,
   apiPostBinary,
   apiDownload,
-} from "./backend_client.js?v=10";
+} from "./backend_client.js?v=13";
 import {
   loadImageToCanvas,
   vectorizeImageData,
@@ -154,6 +155,12 @@ const state = {
   showCoinRef: false,
   mixedPlate: false,
   showBedIn3D: false,
+  stackPreview: false,
+  compareOrigActive: false,
+  inlineTextTargetId: null,
+  remixScope: "frame",
+  accessoryMode: "tray",
+  standSlots: 1,
   textFontId: "harmony",
   txtMode: "straight",
   qrStyle: "square",
@@ -412,8 +419,28 @@ function warpLayersArc(layersRaw, mode, safeR = 13.7) {
   const scale = bb.h > targetBandH ? (targetBandH / bb.h) : 1.0;
   const effH = bb.h * scale;
   const effW = bb.w * scale;
-  const spread = isRigid ? 1.12 : 1.0;
   const rMid = Math.max(effH * 0.75 + 2.8, Math.min(safeR - effH * 0.5 - 0.85, safeR * 0.78));
+
+  // Edge-to-edge sequential arc layout for rigid glyph clusters:
+  // Keeps adjacent visual gaps uniform (e.g. G <-> ∞) by adding a small constant curvature pad
+  // instead of scaling center-to-center distances proportionally to wide glyph widths.
+  let rigidSpanW = effW;
+  if (isRigid) {
+    const curvePad = Math.min(0.42, (effH * effH) / Math.max(8, 6 * rMid));
+    let cur = 0;
+    groups.forEach((g, idx) => {
+      const sw = g.w * scale;
+      if (idx > 0) {
+        const rawGap = Math.max(0.08, (g.minX - groups[idx - 1].maxX) * scale);
+        cur += rawGap + curvePad;
+      }
+      g.arcCx = cur + sw * 0.5;
+      cur += sw;
+    });
+    rigidSpanW = cur;
+    const halfSpan = rigidSpanW * 0.5;
+    groups.forEach((g) => { g.arcCx -= halfSpan; });
+  }
 
   const rotatePt = (dx, dy, ang) => {
     const c = Math.cos(ang), s = Math.sin(ang);
@@ -422,7 +449,7 @@ function warpLayersArc(layersRaw, mode, safeR = 13.7) {
 
   // Rigid glyph placement: ZERO internal stretching, ZERO trapezoid distortion, true circles stay round!
   const placeRigidRing = (ring, g, arcScale, angleOff, isBottom) => {
-    const gx = (g.cx - bb.cx) * scale * arcScale * spread;
+    const gx = g.arcCx * arcScale;
     const gy = (g.cy - bb.cy) * scale;
     const th = (gx / rMid) + angleOff;
     const rCenter = isBottom ? (rMid - gy) : (rMid + gy);
@@ -456,7 +483,7 @@ function warpLayersArc(layersRaw, mode, safeR = 13.7) {
   if (mode === "ring") {
     const circ = 2 * Math.PI * rMid;
     const minGap = 2.8;
-    const spanW = effW * spread;
+    const spanW = isRigid ? rigidSpanW : effW;
     const repeats = Math.max(2, Math.min(4, Math.floor(circ / (spanW + minGap)) || 2));
     const maxSlotArc = (circ / repeats) - minGap;
     const arcScale = spanW > maxSlotArc ? Math.max(0.45, maxSlotArc / spanW) : 1.0;
@@ -473,7 +500,7 @@ function warpLayersArc(layersRaw, mode, safeR = 13.7) {
   }
 
   const maxArcLen = rMid * Math.PI * 1.38;
-  const spanW = effW * spread;
+  const spanW = isRigid ? rigidSpanW : effW;
   const arcScale = spanW > maxArcLen ? (maxArcLen / spanW) : 1.0;
   const isBottom = mode === "bot_arc";
   groups.forEach((g) => {
@@ -509,7 +536,11 @@ function compileFaceLayers(faceKey) {
     const comp = getItemCompiled(it);
     comp.forEach((lr) => layers.push({ slot: Math.max(0, Math.min(maxS, lr.slot | 0)), paths: lr.paths }));
     if (it.type === "qr" && it.meta) {
-      qrMeta = { ...it.meta, module_mm: +((it.meta.module_mm || 0.8) * (it.transform?.scale || 1)).toFixed(3) };
+      qrMeta = {
+        ...it.meta,
+        slot: Math.max(0, Math.min(maxS, it.layersRaw?.[0]?.slot ?? 1)),
+        module_mm: +((it.meta.module_mm || 0.8) * (it.transform?.scale || 1)).toFixed(3),
+      };
     }
   });
   return { layers, meta: face.items.length === 1 && qrMeta ? qrMeta : qrMeta };
@@ -527,10 +558,14 @@ function buildPayloadSpec() {
   };
 }
 
-/* ---- Server Text / Vector / QR Builders ---- */
+/* ---- Instant opentype.js + Server/WASM Fallback Text Builders ---- */
 async function fetchCrispText(text, fontId, mode, wMm = 18.0, hMm = 0.0, spacing = 0.0, allowWasmLazy = true) {
   const txt = String(text || "").trim();
   if (!txt) return [];
+  try {
+    const otPaths = await outlineTextOpentype(txt, fontId, mode, wMm, hMm, spacing);
+    if (Array.isArray(otPaths) && otPaths.length) return otPaths;
+  } catch {}
   if (getBackendMode() === "server" || allowWasmLazy) {
     try {
       const data = await apiPostJson("text", { text: txt, font_id: fontId, mode, target_width_mm: wMm, target_height_mm: hMm, letter_spacing: spacing });
@@ -650,7 +685,7 @@ function verifyQrFaceScannable(faceKey) {
   }
   if (!grid || !qrSize) return null;
 
-  const size = 256;
+  const size = 384;
   const off = document.createElement("canvas");
   off.width = size; off.height = size;
   drawChipOnCanvas(off, faceKey, size, state.spec, face);
@@ -686,10 +721,18 @@ function verifyQrFaceScannable(faceKey) {
   }
 
   let total = 0, mismatched = 0, finderBad = 0;
-  const isFinder = (r, c) =>
-    (r < 7 && c < 7) || (r < 7 && c >= qrSize - 7) || (r >= qrSize - 7 && c < 7);
+  const finderLocal = (r, c) => {
+    if (r < 7 && c < 7) return [r, c];
+    if (r < 7 && c >= qrSize - 7) return [r, c - (qrSize - 7)];
+    if (r >= qrSize - 7 && c < 7) return [r - (qrSize - 7), c];
+    return null;
+  };
+  const isDotsFinderCorner = (fl) =>
+    style === "dots" && fl && ((fl[0] === 0 || fl[0] === 6) && (fl[1] === 0 || fl[1] === 6));
   for (let r = 0; r < qrSize; r++) {
     for (let c = 0; c < qrSize; c++) {
+      const fl = finderLocal(r, c);
+      if (isDotsFinderCorner(fl)) continue;
       const lx = -half + (c + (quietModules ?? 1) + 0.5) * modMm;
       const ly = half - (r + (quietModules ?? 1) + 0.5) * modMm;
       const expected = Boolean(grid[r][c]);
@@ -697,7 +740,7 @@ function verifyQrFaceScannable(faceKey) {
       total++;
       if (got !== expected) {
         mismatched++;
-        if (isFinder(r, c)) finderBad++;
+        if (fl) finderBad++;
       }
     }
   }
@@ -1349,25 +1392,44 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
   // Render face items (reverse order = exact 3D boolean priority!)
   const editing = !overrideSize && state.step === 2 && state.activeSrcTab === "upload" && currentImage();
   let clipped = false;
+  const srcCompare = !overrideSize && state.compareOrigActive && state.imageSources[faceKey];
   const preview = overrideSize || state.drag2d?.moved || state.previewPending;
-  if (!overrideSize && preview) {
+  if (!overrideSize && (preview || srcCompare)) {
     ctx.fillStyle = cBase;
     ctx.fillRect(0, 0, w, h);
   }
-  const visItems = face.items.filter((x) => x.visible !== false);
-  for (let idx = visItems.length - 1; idx >= 0; idx--) {
-    const it = visItems[idx];
-    if (!preview && it !== editing) continue;
-    const comp = getItemCompiled(it);
-    if (it === editing) {
-      clipped = comp.some((lr) => lr.paths.some((p) => p.outer.some(([x, y]) =>
-        (inBounds ? !ctx.isPointInPath(inBounds,toX(x)*dpr,toY(y)*dpr) : Math.hypot(x, y) > clipR) || (spec.hole_style === "inner_hole" && Math.hypot(x, y - hyMm) < spec.hole_diameter_mm / 2 + 0.45))));
-    }
-    if (!preview) continue;
-    for (let li = comp.length - 1; li >= 0; li--) {
-      const lr = comp[li];
-      ctx.fillStyle = pal[lr.slot] || pal[0];
-      (lr.paths || []).forEach((p) => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
+  if (srcCompare && srcCompare._imgEl?.complete && srcCompare._imgEl.naturalWidth > 0) {
+    const imgItem = currentImage() || face.items.find((x) => x.type === "image");
+    const tf = imgItem?.transform || defaultTf();
+    const bb = imgItem ? computeBBox(getItemCompiled({ ...imgItem, transform: defaultTf() })) : null;
+    const imgEl = srcCompare._imgEl;
+    const aspect = imgEl.naturalWidth / Math.max(1, imgEl.naturalHeight);
+    const baseWmm = bb ? Math.max(6, bb.w) : 22;
+    const baseHmm = bb ? Math.max(6, bb.h) : baseWmm / aspect;
+    let drawW = baseWmm, drawH = baseWmm / aspect;
+    if (drawH < baseHmm * 0.92) { drawH = baseHmm; drawW = drawH * aspect; }
+    ctx.save();
+    ctx.translate(toX(tf.x || 0), toY(tf.y || 0));
+    ctx.rotate(-((tf.rotateDeg || 0) * Math.PI) / 180);
+    const sc = tf.scale || 1;
+    ctx.drawImage(imgEl, -drawW * 0.5 * sc * pxPerMm, -drawH * 0.5 * sc * pxPerMm, drawW * sc * pxPerMm, drawH * sc * pxPerMm);
+    ctx.restore();
+  } else {
+    const visItems = face.items.filter((x) => x.visible !== false);
+    for (let idx = visItems.length - 1; idx >= 0; idx--) {
+      const it = visItems[idx];
+      if (!preview && it !== editing) continue;
+      const comp = getItemCompiled(it);
+      if (it === editing) {
+        clipped = comp.some((lr) => lr.paths.some((p) => p.outer.some(([x, y]) =>
+          (inBounds ? !ctx.isPointInPath(inBounds,toX(x)*dpr,toY(y)*dpr) : Math.hypot(x, y) > clipR) || (spec.hole_style === "inner_hole" && Math.hypot(x, y - hyMm) < spec.hole_diameter_mm / 2 + 0.45))));
+      }
+      if (!preview) continue;
+      for (let li = comp.length - 1; li >= 0; li--) {
+        const lr = comp[li];
+        ctx.fillStyle = pal[lr.slot] || pal[0];
+        (lr.paths || []).forEach((p) => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
+      }
     }
   }
   ctx.restore();
@@ -1524,32 +1586,109 @@ function draw2D() {
   if (state.step === 2 && state.activeSrcTab === "upload") syncTransformFields();
 }
 
-/* ---- 2D Drag, Corner Scale, Rotate & Snap ---- */
-function bind2DInteractions() {
-  const cvs = $("#canvas2d");
+/* ---- 2D Drag, Corner Scale, Rotate, Alt-Clone & Inline Text Edit ---- */
+const _hitCtx = document.createElement("canvas").getContext("2d");
+function facePointFromEvent(e) {
   const surface = $("#canvas3d");
-  function point(e) {
-    const rect = surface.getBoundingClientRect();
-    const x = e.clientX - rect.left, y = e.clientY - rect.top;
-    // Solve the perspective divide on the active face plane.
-    const t = state.faceMatrix;
-    const a = t.m11 - x * t.m14, b = t.m21 - x * t.m24, c = x * t.m44 - t.m41;
-    const d = t.m12 - y * t.m14, f = t.m22 - y * t.m24, g = y * t.m44 - t.m42;
-    const det = a * f - b * d;
-    return [(c * f - b * g) / det, (a * g - c * d) / det];
-  }
-  const hitCtx = document.createElement("canvas").getContext("2d");
+  const cvs = $("#canvas2d");
+  const t = state.faceMatrix;
+  if (!t) return null;
+  const rect = surface.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  const a = t.m11 - x * t.m14, b = t.m21 - x * t.m24, c = x * t.m44 - t.m41;
+  const d = t.m12 - y * t.m14, f = t.m22 - y * t.m24, g = y * t.m44 - t.m42;
+  const det = a * f - b * d;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-8) return null;
+  const sx = (c * f - b * g) / det;
+  const sy = (a * g - c * d) / det;
+  const m = getChipMetrics2D(cvs);
+  return { sx, sy, wx: (sx - m.cx) / m.pxPerMm, wy: (m.cy - sy) / m.pxPerMm, m, clientRelX: x, clientRelY: y, rect };
+}
+
+function pickFaceItemAt(wx, wy, face = getFace()) {
+  const sel = getSelectedItem();
   const identity = (v) => v;
+  let target = null, region = -1;
+  for (const it of face.items) {
+    if (it.visible === false) continue;
+    const layers = getItemCompiled(it);
+    const bb = computeBBox(layers);
+    if (!bb || wx < bb.minX - 1.2 || wx > bb.maxX + 1.2 || wy < bb.minY - 1.2 || wy > bb.maxY + 1.2) continue;
+    if (it === sel || face.items.length === 1) target ??= it;
+    const hit = layers.findIndex((lr) => lr.paths.some((p) => {
+      drawPolyPath(_hitCtx, p, identity, identity);
+      return _hitCtx.isPointInPath(wx, wy, "evenodd");
+    }));
+    if (hit < 0) continue;
+    target = it;
+    if (it.type === "image") region = hit;
+    break;
+  }
+  return { target, region };
+}
+
+function closeInlineTextEditor() {
+  state.inlineTextTargetId = null;
+  $("#inlineTextEditor")?.classList.add("hidden");
+}
+
+function openInlineTextEditor(item, stageX, stageY) {
+  if (!item || item.type !== "text") return;
+  const stage = $("#feltStage");
+  const box = $("#inlineTextEditor");
+  const input = $("#inlineTextInput");
+  if (!box || !input) return;
+  state.inlineTextTargetId = item.id;
+  getFace().selectedId = item.id;
+  const clampedX = Math.max(116, Math.min(stage.clientWidth - 116, stageX));
+  const clampedY = Math.max(66, Math.min(stage.clientHeight - 96, stageY));
+  box.style.left = `${clampedX}px`;
+  box.style.top = `${clampedY}px`;
+  input.value = item.meta?.text || item.label || "";
+  box.classList.remove("hidden");
+  requestAnimationFrame(() => { input.focus(); input.select(); });
+}
+
+async function commitInlineTextEditor() {
+  const id = state.inlineTextTargetId;
+  if (!id) return;
+  const input = $("#inlineTextInput");
+  const val = (input?.value || "").trim();
+  closeInlineTextEditor();
+  if (!val) return;
+  const target = getFace().items.find((x) => x.id === id && x.type === "text");
+  if (!target || val === (target.meta?.text || target.label)) return;
+  $("#txtGraphicInput").value = val;
+  await addTextItem(state.activeFace, val, target.meta?.mode || "straight", {
+    fontId: target.meta?.font || state.textFontId,
+    slot: target.layersRaw?.[0]?.slot,
+    updateItem: target,
+  });
+  pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
+  toast(`文字已更新为「${val}」`);
+}
+
+function setDragReadout(text = "", snapped = false) {
+  const el = $("#dragReadout");
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle("hidden", !text);
+  el.classList.toggle("snapped", Boolean(snapped));
+}
+
+function bind2DInteractions() {
+  const surface = $("#canvas3d");
   surface.addEventListener("pointerdown", (e) => {
     if (!state.editCamera) return;
+    closeInlineTextEditor();
     // In layout mode even a miss must never start a camera gesture.
     e.preventDefault();
     if (e.button !== 0 || !e.isPrimary || !state.faceMatrix) return;
     const face = getFace();
-    const m = getChipMetrics2D(cvs);
-    const [sx, sy] = point(e);
+    const hitPt = facePointFromEvent(e);
+    if (!hitPt) return;
+    const { sx, sy, wx, wy, m } = hitPt;
     const grab = () => surface.setPointerCapture(e.pointerId);
-    const wx = (sx - m.cx) / m.pxPerMm, wy = (m.cy - sy) / m.pxPerMm;
 
     const sel = getSelectedItem();
     if (sel && sel.visible !== false && state.editCamera) {
@@ -1572,27 +1711,20 @@ function bind2DInteractions() {
     }
 
     // Earlier layers cover later ones. Prefer visible ink over empty bounding boxes.
-    let target = null, region = -1;
-    for (const it of face.items) {
-      if (it.visible === false) continue;
-      const layers = getItemCompiled(it);
-      const bb = computeBBox(layers);
-      if (!bb || wx < bb.minX - 1.2 || wx > bb.maxX + 1.2 || wy < bb.minY - 1.2 || wy > bb.maxY + 1.2) continue;
-      if (it === sel || face.items.length === 1) target ??= it;
-      const hit = layers.findIndex((lr) => lr.paths.some((p) => {
-        drawPolyPath(hitCtx, p, identity, identity);
-        return hitCtx.isPointInPath(wx, wy, "evenodd");
-      }));
-      if (hit < 0) continue;
-      target = it;
-      if (it.type === "image") region = hit;
-      break;
-    }
+    let { target, region } = pickFaceItemAt(wx, wy, face);
     if (target) {
+      let cloned = false;
+      if (e.altKey) {
+        const copy = structuredClone(target);
+        copy.id = uid(target.type);
+        face.items.push(copy);
+        target = copy;
+        cloned = true;
+      }
       grab();
       face.selectedId = target.id;
-      state.drag2d = { mode: "move", item: target, region, startX: wx, startY: wy, baseX: target.transform.x, baseY: target.transform.y };
-      if (target !== sel) showItemControls(target);
+      state.drag2d = { mode: "move", item: target, region, cloned, startX: wx, startY: wy, baseX: target.transform.x, baseY: target.transform.y };
+      if (target !== sel || cloned) showItemControls(target);
       renderFaceItemsUI(); draw2D();
       return;
     }
@@ -1604,10 +1736,9 @@ function bind2DInteractions() {
   surface.addEventListener("pointermove", (e) => {
     if (!state.drag2d || !e.isPrimary) return;
     const d = state.drag2d;
-    const m = getChipMetrics2D(cvs);
-    if (!state.faceMatrix) return;
-    const [sx, sy] = point(e);
-    const wx = (sx - m.cx) / m.pxPerMm, wy = (m.cy - sy) / m.pxPerMm;
+    const hitPt = facePointFromEvent(e);
+    if (!hitPt) return;
+    const { wx, wy, m } = hitPt;
     if (!d.moved && d.mode === "move" && Math.hypot(wx - d.startX, wy - d.startY) * m.pxPerMm < 3) return;
     d.moved = true;
     if (d.mode === "move") {
@@ -1620,23 +1751,29 @@ function bind2DInteractions() {
       }
       d.item.transform.x = +Math.max(-40, Math.min(40, nx)).toFixed(2);
       d.item.transform.y = +Math.max(-40, Math.min(40, ny)).toFixed(2);
+      const bothSnap = state.snapLines.x && state.snapLines.y;
+      const prefix = d.cloned ? "复制 · " : "";
+      setDragReadout(bothSnap ? `${prefix}居中对齐` : `${prefix}X ${d.item.transform.x.toFixed(1)} · Y ${d.item.transform.y.toFixed(1)} mm`, bothSnap);
     } else if (d.mode === "scale") {
       const dist = Math.max(0.5, Math.hypot(wx - d.item.transform.x, wy - d.item.transform.y));
       d.item.transform.scale = +Math.max(0.1, Math.min(3, d.baseScale * (dist / d.startDist))).toFixed(2);
+      setDragReadout(`缩放 ${Math.round(d.item.transform.scale * 100)}%`, false);
     } else if (d.mode === "rotate") {
       const ang = Math.atan2(wy - d.item.transform.y, wx - d.item.transform.x);
       let rot = d.baseRot + ((ang - d.startAng) * 180) / Math.PI;
+      let snapped = false;
       if (!e.shiftKey) {
         const snap = Math.round(rot / 15) * 15;
-        if (Math.abs(rot - snap) < 4) rot = snap;
+        if (Math.abs(rot - snap) < 4) { rot = snap; snapped = true; }
       }
       d.item.transform.rotateDeg = +rot.toFixed(0);
+      setDragReadout(`旋转 ${d.item.transform.rotateDeg}°${snapped ? " · 15°档" : ""}`, snapped);
     }
     draw2D();
   });
   surface.addEventListener("lostpointercapture", () => {
     if (!state.drag2d) return;
-    const { moved, region, item } = state.drag2d;
+    const { moved, region, item, cloned } = state.drag2d;
     if (!moved && region >= 0) {
       state.paintIndex = region;
       if (state.activeSrcTab !== "upload") showItemControls(item);
@@ -1644,8 +1781,21 @@ function bind2DInteractions() {
     }
     state.drag2d = null;
     state.snapLines.x = false; state.snapLines.y = false;
-    if (moved) { pushHistory(); scheduleRegenerate(90); }
+    setDragReadout("");
+    if (moved || cloned) { pushHistory(); scheduleRegenerate(90); }
     draw2D();
+  });
+
+  // Double-click any text directly on the 3D or 2D chip face to edit in place!
+  surface.addEventListener("dblclick", (e) => {
+    if (state.step === 4 || state.stackPreview || state.mixedPlate || !state.faceMatrix) return;
+    const hitPt = facePointFromEvent(e);
+    if (!hitPt) return;
+    const { target } = pickFaceItemAt(hitPt.wx, hitPt.wy, getFace());
+    if (target?.type === "text") {
+      e.preventDefault();
+      openInlineTextEditor(target, hitPt.clientRelX, hitPt.clientRelY);
+    }
   });
 }
 
@@ -1653,16 +1803,16 @@ function bind2DInteractions() {
 function alignEditor({ mvp, pitch, dragging }) {
   const canvas = $("#canvas2d");
   const back = pitch < 0;
-  if (dragging) {
+  if (dragging && !state.stackPreview) {
     $("#camIsoBtn").classList.add("active");
     $("#camFrontBtn").classList.remove("active");
     $("#camBackBtn").classList.remove("active");
   }
-  if (dragging && back !== (state.activeFace === "back")) {
+  if (dragging && !state.stackPreview && back !== (state.activeFace === "back")) {
     state.activeFace = back ? "back" : "front";
     renderStep2UI(); draw2D();
   }
-  const hidden = back !== (state.activeFace === "back") || Math.abs(pitch) < 0.12 ||
+  const hidden = state.stackPreview || back !== (state.activeFace === "back") || Math.abs(pitch) < 0.12 ||
     state.mixedPlate || (state.step === 4 && (state.spec.plate_count > 1 || +$("#rngClipZ").value < +$("#rngClipZ").max));
   canvas.style.visibility = hidden ? "hidden" : "";
   if (hidden) { state.faceMatrix = null; return; }
@@ -1685,14 +1835,26 @@ function ensureViewer3D() {
   const surface = $("#canvas3d");
   let tap;
   surface.addEventListener("pointerdown", e => {
-    tap = state.step === 3 && e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : null;
+    tap = !state.editCamera && e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : null;
   });
   surface.addEventListener("pointermove", e => {
     if (tap && Math.hypot(tap[0] - e.clientX, tap[1] - e.clientY) > 4) tap = null;
   });
   surface.addEventListener("pointerup", e => {
-    if (tap && state.step === 3) focusPart(state.viewer3d.pickPart(e));
+    if (!tap) return;
     tap = null;
+    if (state.step === 3) {
+      focusPart(state.viewer3d.pickPart(e));
+      return;
+    }
+    // Single-click directly on a 3D face element (Step 1/2) -> select & pop inline toolbar!
+    if ((state.step === 1 || state.step === 2) && !state.stackPreview && !state.mixedPlate && state.faceMatrix) {
+      const hitPt = facePointFromEvent(e);
+      if (hitPt) {
+        const { target } = pickFaceItemAt(hitPt.wx, hitPt.wy, getFace());
+        if (target) toggleArtworkEditing(target.id);
+      }
+    }
   });
   state.viewer3d.setAutoSpin(false);
   state.viewer3d.setGridVisible(false);
@@ -1702,9 +1864,12 @@ function ensureViewer3D() {
 
 function uploadMeshesTo3D(meshes, centers = null) {
   ensureViewer3D();
+  const thick = state.stats?.body_thickness_mm ?? state.spec?.thickness_mm ?? 3.0;
   state.viewer3d.setBedPrinter(state.spec?.printer_profile || "elegoo_cc");
   state.viewer3d.setShadowFootprints(centers || state.stats?.chip_centers || [[0, 0, (state.spec?.diameter_mm || 40) * 0.5]]);
   state.viewer3d.setFinishStyle(state.spec?.finish_style || "matte");
+  state.viewer3d.setBackPlateType(state.spec?.back_plate_type || "textured_pei");
+  state.viewer3d.setStackCount(state.stackPreview && !state.showBedIn3D && !state.mixedPlate ? 8 : 1, thick);
   state.viewer3d.clearMeshes();
   meshes.forEach((m) => {
     state.viewer3d.setMesh(m.name, m.buffer, {
@@ -1718,7 +1883,33 @@ function uploadMeshesTo3D(meshes, centers = null) {
   state.viewer3d.setGridVisible(state.showBedIn3D);
 }
 
+function setStackPreview(on, animate = true) {
+  const allow = Boolean(on) && !state.mixedPlate && !(state.step === 4 && state.spec.plate_count > 1);
+  if (allow && state.editCamera) toggleArtworkEditing();
+  closeInlineTextEditor();
+  state.stackPreview = allow;
+  $("#stackViewBtn")?.classList.toggle("active", allow);
+  const thick = state.stats?.body_thickness_mm ?? state.spec?.thickness_mm ?? 3.0;
+  if (allow) {
+    state.showBedIn3D = false;
+    $("#toggleBedBtn")?.classList.remove("active");
+    state.viewer3d?.setGridVisible(false);
+    state.viewer3d?.setStackCount(8, thick);
+    ["#camIsoBtn", "#camFrontBtn", "#camBackBtn"].forEach((s) => $(s)?.classList.remove("active"));
+    const canvas = $("#canvas3d");
+    const aspect = Math.max(1, canvas.clientHeight / Math.max(1, canvas.clientWidth));
+    const dist = aspect * Math.max(frameWidth(state.spec) * 2.45, 92);
+    state.viewer3d?.animateCameraTo(0.42, 0.36, dist, [0, 0, thick * 3.8], animate ? 340 : 0);
+    $("#viewHint").textContent = "8 枚叠放预览 · 拖动欣赏侧面边条层次";
+  } else {
+    state.viewer3d?.setStackCount(1, thick);
+    if (!state.editCamera) $("#viewHint").textContent = "拖动转筹码 · 滚轮缩放视野";
+  }
+  draw2D();
+}
+
 function set3DCam(mode, duration = 280) {
+  if (state.stackPreview) setStackPreview(false, false);
   const back = mode === "back" || (mode === "iso" && state.activeFace === "back");
   const face = back ? "back" : "front";
   if (state.activeFace !== face) {
@@ -1759,6 +1950,7 @@ function showLayout(stats, switching) {
   }
   $("#downloadMixZip").classList.toggle("hidden", !state.mixedPlate);
   $("#downloadMixZip").disabled = !stats.bed_fit;
+  $("#stackViewBtn")?.classList.toggle("hidden", state.step === 4 && (state.mixedPlate || state.spec.plate_count > 1));
   updateMixLabels();
   renderFilamentBar();
   const panel = $("#platePlan");
@@ -1897,6 +2089,21 @@ function updateStatsUI() {
       row.textContent = side + " · " + message;
       details.append(row);
     }
+    const hasThinIssue = ["front", "back"].some((fk) =>
+      (pr[fk]?.checks || []).some((c) => c.level !== "pass" && (c.id === "stroke" || c.id === "gap" || c.id === "island"))
+    );
+    if (hasThinIssue && (state.spec.nozzle_mm || 0.4) > 0.25) {
+      const tipRow = document.createElement("div");
+      tipRow.className = "issue-quick-row";
+      tipRow.innerHTML = `<span>嫌麻烦？有 0.2mm 喷嘴可直接切换：</span><button class="link-btn" id="btnQuickNozzle02" type="button">改用 0.2mm 精细喷嘴</button>`;
+      tipRow.querySelector("#btnQuickNozzle02").onclick = () => {
+        state.spec.nozzle_mm = 0.2;
+        state.spec.layer_height_mm = 0.1;
+        pushHistory(); renderStep4UI(); scheduleRegenerate(40);
+        toast("已切换为 0.2mm 精细喷嘴（层高 0.1mm）");
+      };
+      details.append(tipRow);
+    }
     details.classList.toggle("hidden", !issues.size);
     const chip = $("#issueChipBtn");
     chip.className = "issue-chip " + pr.status;
@@ -1905,11 +2112,17 @@ function updateStatsUI() {
     syncMarkerButton();
 
     const blocked = st.bed_fit === false;
+    const hasQrIssue = ["front", "back"].some((fk) => {
+      const sc = verifyQrFaceScannable(fk);
+      return (sc && !sc.ok) || (pr[fk]?.checks || []).some((c) => c.level !== "pass" && (c.id === "qr_contrast" || c.id === "qr_size" || c.id === "margin"));
+    });
     $("#checkSummaryBox").className = "check-compact " + (blocked ? "fail" : pr.status);
     $("#checkSummaryText").textContent = blocked ? "无法打印 · 超出打印区" :
       pr.status === "pass" ? "可打印 · 图案检查通过" :
-      pr.status === "warn" ? "可打印 · 部分细节可能丢失" : "建议先修复 · 图案可能不完整";
-    $("#btnOptimizeAll").classList.toggle("hidden", !["front", "back"].some(canPolish));
+      pr.status === "warn" ? "可打印 · 部分细节偏细" : "建议先一键修复再打印";
+    const canFixAny = ["front", "back"].some(canPolish) || hasQrIssue;
+    $("#btnOptimizeAll").textContent = "一键自动修好";
+    $("#btnOptimizeAll").classList.toggle("hidden", !canFixAny);
   }
 
   $("#checkSummaryBox").classList.toggle("hidden", !pr);
@@ -1922,24 +2135,32 @@ function updateStatsUI() {
     $("#stageSpecBadge").textContent = (state.mixedPlate ? "混排" : "本盘") + " " + st.plate_count + " 枚 · " + st.bbox_mm.slice(0,2).join(" × ") + " mm";
   }
 
-  // Internal cavity alert (NFC / Magnet / 1-Yuan Coin!)
+  // Internal cavity alert (NFC / Magnet / 1-Yuan Coin / Steel Washer / Custom Metal Core)
   const cm = st.cavity_mode || "none";
   const card = $("#cavityAlertCard");
   const requested = state.spec.cavity_mode || "none";
+  const cavNames = { nfc: "NFC 贴纸", coin: "1 元硬币", magnet: "磁铁", washer: "钢垫片", custom: "自定义金属芯" };
   if (state.mixedPlate) {
     const pauses = st.slicer_profile.pauses;
     card.classList.toggle("hidden", !pauses.length);
-    card.textContent = pauses.map(([z, kind]) => "Z=" + z + " mm 放入" + ({ nfc: "NFC", coin: "硬币", magnet: "磁铁" })[kind]).join(" · ");
+    card.textContent = pauses.map(([z, kind]) => "Z=" + z + " mm 放入" + (cavNames[kind] || kind)).join(" · ");
     $("#stageSpecBadge").textContent += " · " + st.color_count + " 色";
-  } else if (requested !== "none" && (cm !== requested || st.cavity_height_mm < state.spec[requested + "_height_mm"])) {
+  } else if (requested !== "none" && (cm !== requested || st.cavity_height_mm < (state.spec[requested + "_height_mm"] || 0.8))) {
     card.classList.remove("hidden");
     card.textContent = (!st.cavity_height_mm ? "未生成夹层。" : `夹层高度只有 ${st.cavity_height_mm} mm。`) +
       "请在「款式」中减小面层厚度，或更换更厚的筹码再导出。";
   } else if (cm !== "none" && st.nfc_pause_z_mm) {
-    const nm = cm === "coin" ? "1 元硬币" : cm === "nfc" ? "NFC 贴纸" : "磁铁";
-    const warn = cm === "magnet" ? "注意儿童误吞风险。" : cm === "coin" ? "仅作配重，请勿流通。" : "";
+    const nm = cavNames[cm] || cm;
+    const tip = cm === "nfc"
+      ? "玩法：封顶打印后用手机贴近写入个人主页、Wi-Fi 或桌游规则卡。"
+      : cm === "magnet"
+        ? "放入前可在槽底点 1 滴胶水防晃响；注意儿童误吞风险。"
+        : cm === "coin"
+          ? "放入前可在槽底点 1 滴胶水防晃响；仅作配重，请勿流通。"
+          : "放入前可在槽底点 1 滴胶水防晃响，手感更接近专业配重币。";
+    const thickNote = st.body_thickness_mm > state.spec.thickness_mm ? `（已自动加厚至 ${st.body_thickness_mm} mm）` : "";
     card.classList.remove("hidden");
-    card.innerHTML = `<div class="cavity-alert-head"><span>计划在第 ${st.nfc_pause_layer} 层（Z=${st.nfc_pause_z_mm}mm）放入${nm}</span></div><div>夹层 Ø${st.cavity_diameter_mm}×${st.cavity_height_mm}mm。请在切片预览中核实暂停，缺失时手动添加。${warn}</div>`;
+    card.innerHTML = `<div class="cavity-alert-head"><span>计划在第 ${st.nfc_pause_layer} 层（Z=${st.nfc_pause_z_mm}mm）放入${nm}</span></div><div>夹层 Ø${st.cavity_diameter_mm}×${st.cavity_height_mm}mm${thickNote}。${tip}</div>`;
   } else card.classList.add("hidden");
 
   // Similar color warning
@@ -2010,13 +2231,36 @@ function renderStep1UI() {
 
   $("#remix").onclick = () => {
     const pick = items => items[Math.floor(Math.random()*items.length)];
-    const border = pick(BORDERS.filter(t => t.rim !== state.spec.rim_style));
-    state.spec.outline = pick(Object.keys(outlines).filter(k => k !== (state.spec.outline || "circle")));
-    state.spec.rim_style = border.rim;
-    state.spec.rim_count = border.rimCount;
-    state.spec.inner_ring_style = "none";
+    const scope = state.remixScope || "frame";
+    if (scope === "frame" || scope === "both") {
+      const border = pick(BORDERS.filter(t => t.rim !== state.spec.rim_style));
+      state.spec.outline = pick(Object.keys(outlines).filter(k => k !== (state.spec.outline || "circle")));
+      state.spec.rim_style = border.rim;
+      state.spec.rim_count = border.rimCount;
+      state.spec.inner_ring_style = state.spec.outline === "circle" ? pick(["dashes", "dots", "solid", "none"]) : "none";
+    }
+    if (scope === "palette" || scope === "both") {
+      const curKey = (state.spec.palette || []).join(",");
+      const cands = (state.presets.classic_palettes || []).filter(p => p.colors.join(",") !== curKey);
+      const pal = pick(cands.length ? cands : state.presets.classic_palettes);
+      if (pal) {
+        state.spec.palette = [...pal.colors];
+        state.spec.slot_map = { ...pal.slots };
+        const baseSlot = state.spec.slot_map.base ?? 0;
+        const hi = highContrastSlot(baseSlot, state.spec.palette);
+        for (const face of Object.values(state.faces)) {
+          for (const it of face.items) {
+            if (it.type === "image") continue;
+            for (const lr of it.layersRaw || []) {
+              if (lr.slot >= state.spec.palette.length || lr.slot === baseSlot) lr.slot = hi;
+            }
+          }
+        }
+      }
+    }
     state.activeTemplate = "custom";
     pushHistory(); syncAllUI(); set3DCam("iso"); scheduleRegenerate(0);
+    toast(scope === "palette" ? "已抽签大师配色（Ctrl+Z 可回退）" : scope === "both" ? "已生成外框 + 配色灵感（Ctrl+Z 可回退）" : "已随机外框与边纹（Ctrl+Z 可回退）");
   };
   const shapes = $("#outlineGrid");
   shapes.replaceChildren();
@@ -2362,11 +2606,34 @@ function openSwatchPopover(slotIdx, anchorEl) {
   });
 }
 
+function fixQrFaceAuto(faceKey) {
+  const face = getFace(faceKey);
+  const qrItem = face.items.find((x) => x.visible !== false && x.type === "qr");
+  if (!qrItem) return false;
+  let changed = false;
+  // Remove non-QR items covering the QR on the same face
+  if (face.items.some((x) => x !== qrItem && x.visible !== false)) {
+    face.items = [qrItem];
+    changed = true;
+  }
+  // Ensure highest contrast slot against base
+  const pal = state.spec.palette;
+  const baseSlot = state.spec.slot_map.base ?? 0;
+  const bestSlot = highContrastSlot(baseSlot, pal);
+  if ((qrItem.layersRaw?.[0]?.slot ?? -1) !== bestSlot) {
+    qrItem.layersRaw.forEach((lr) => { lr.slot = bestSlot; });
+    changed = true;
+  }
+  // Center & safely fit inside the current outline's printable zone
+  fitImage(qrItem);
+  qrItem.transform.rotateDeg = 0;
+  changed = true;
+  return changed;
+}
+
 function showExportWarnings(stats) {
   const warnings = [];
-  if (stats?.body_thickness_mm > state.spec.thickness_mm) {
-    warnings.push("已为夹层自动加厚至 " + stats.body_thickness_mm + " mm");
-  }
+  let badQrFace = null;
   if (stats?.bed_fit === false) {
     const [w, h] = stats.bbox_mm;
     warnings.push("排版 " + w + " × " + h + " mm 超出可用打印区，请减少数量或分盘。");
@@ -2374,13 +2641,32 @@ function showExportWarnings(stats) {
   for (const fk of ["front", "back"]) {
     const scan = verifyQrFaceScannable(fk);
     if (scan && !scan.ok) {
-      warnings.push(`${fk === "front" ? "正面" : "背面"}二维码可能无法扫码：${scan.reasons.join("；")}，请先调整再打印。`);
+      badQrFace = badQrFace || fk;
+      warnings.push(`${fk === "front" ? "正面" : "背面"}二维码可能扫不出（${scan.reasons.join("、")}）`);
     }
   }
   $("#btnDownload3MF").disabled = arranging || stats?.bed_fit === false;
   $("#btnDownloadSTL").disabled = Boolean(arranging || state.mixedPlate || stats?.bed_fit === false);
   const box = $("#exportWarnings");
-  box.textContent = warnings.join("\n");
+  box.replaceChildren();
+  if (warnings.length) {
+    const txt = document.createElement("span");
+    txt.textContent = warnings.join("\n");
+    box.append(txt);
+    if (badQrFace) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "link-btn";
+      btn.style.marginLeft = "8px";
+      btn.textContent = "一键修好二维码";
+      btn.onclick = () => {
+        for (const fk of ["front", "back"]) fixQrFaceAuto(fk);
+        pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
+        toast("已自动居中并优化二维码对比度，可放心打印！");
+      };
+      box.append(btn);
+    }
+  }
   box.classList.toggle("hidden", !warnings.length);
 }
 
@@ -2390,7 +2676,21 @@ function renderStep4UI() {
   $$("#nozzleBtns .pill-btn").forEach((b) => b.classList.toggle("active", Math.abs(parseFloat(b.dataset.nozzle) - state.spec.nozzle_mm) < 0.02));
   $("#printQuantity").value = state.spec.plate_count || 1;
   $$("#expCountBtns .pill-btn").forEach(b => b.classList.toggle("active", !state.mixedPlate && Number(b.dataset.cnt) === state.spec.plate_count));
-  $$("#cavityModeBtns .pill-btn").forEach((b) => b.classList.toggle("active", b.dataset.cav === (state.spec.cavity_mode || "none")));
+  const activeCav = state.spec.cavity_mode || "none";
+  const isWasherFamily = activeCav === "washer" || activeCav === "custom";
+  $$("#cavityModeBtns .pill-btn").forEach((b) => b.classList.toggle("active", b.dataset.cav === (isWasherFamily ? "washer" : activeCav)));
+  $("#washerSubRow")?.classList.toggle("hidden", !isWasherFamily);
+  if (isWasherFamily) {
+    const sel = $("#washerPresetSel");
+    if (sel) {
+      sel.value = activeCav === "custom" ? "custom" : (Math.abs((state.spec.washer_diameter_mm || 24.4) - 30.4) < 1.0 ? "m10" : "m8");
+    }
+    $("#customCoreInputs")?.classList.toggle("hidden", activeCav !== "custom");
+    if (activeCav === "custom") {
+      if ($("#customCoreD") && document.activeElement !== $("#customCoreD")) $("#customCoreD").value = state.spec.custom_diameter_mm ?? 22.0;
+      if ($("#customCoreH") && document.activeElement !== $("#customCoreH")) $("#customCoreH").value = state.spec.custom_height_mm ?? 2.0;
+    }
+  }
   $$("#holeStyleGrid .pill-btn").forEach((b) => b.classList.toggle("active", b.dataset.hole === (state.spec.hole_style || "none")));
   $$("#backPlateBtns .pill-btn").forEach((b) => b.classList.toggle("active", b.dataset.plate === (state.spec.back_plate_type || "textured_pei")));
   $("#selCraftMode").value = state.spec.craft_mode || "flush";
@@ -2422,17 +2722,21 @@ function showItemControls(item) {
   }
 }
 
-function toggleArtworkEditing() {
+function toggleArtworkEditing(focusItemId = null) {
+  closeInlineTextEditor();
   const saved = state.editCamera;
   if (!saved) {
+    if (state.stackPreview) setStackPreview(false, false);
     const camera = state.viewer3d.getCamera();
     state.editCamera = { ...camera, face: state.activeFace, preset: $("#viewTools .active")?.id };
-    getFace().selectedId ??= getFace().items[0]?.id;
+    if (focusItemId && getFace().items.some((x) => x.id === focusItemId)) getFace().selectedId = focusItemId;
+    else getFace().selectedId ??= getFace().items[0]?.id;
     gotoStep(2);
     showItemControls(getSelectedItem());
     set3DCam(state.activeFace, 0);
   } else {
     state.editCamera = null;
+    setDragReadout("");
     if (saved.face === state.activeFace) {
       state.viewer3d.animateCameraTo(saved.yaw, saved.pitch, saved.dist, saved.target, 200);
       $$("#viewTools button").forEach((b) => b.classList.toggle("active", b.id === saved.preset));
@@ -2441,17 +2745,20 @@ function toggleArtworkEditing() {
   $("#feltStage").classList.toggle("editing", !!state.editCamera);
   $("#editArtwork span").textContent = saved ? "调整图案" : "完成";
   $("#editArtwork path").setAttribute("d", saved ? "M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4" : "M4 12l5 5L20 6");
-  $("#artHint").textContent = saved ? "点画布下方「调整图案」可移动、缩放和选色" : "拖选框移动，拉四角缩放，点图案选色";
+  $("#artHint").textContent = saved ? "单击筹码图案直接选中，双击文字原地修改" : "拖选框移动（Alt 复制），拉四角缩放，双击文字可改字";
   $("#viewHint").textContent = saved ? "拖动转筹码 · 滚轮缩放视野" : "视角已锁定 · 按 Esc 完成";
   $("#canvas3d").setAttribute("aria-label", saved ? "拖动转筹码，滚轮缩放视野" : "拖动图案，拉四角缩放，点图案选色");
   draw2D();
 }
 
 function gotoStep(n) {
+  closeInlineTextEditor();
   if (state.step === 3 && n !== 3) focusPart(null);
   if (n !== 2 && state.editCamera) toggleArtworkEditing();
+  if (n === 4 && state.stackPreview && (state.spec.plate_count > 1 || state.mixedPlate)) setStackPreview(false, false);
   $("#editArtwork").classList.toggle("hidden", n === 4);
   $("#btnTopExport").classList.toggle("hidden", n === 4);
+  $("#stackViewBtn")?.classList.toggle("hidden", n === 4 && (state.spec.plate_count > 1 || state.mixedPlate));
   const changePlate = (state.step === 4) !== (n === 4) && (state.spec.plate_count > 1 || state.mixedPlate || arranging);
   state.step = n;
   state.showMarkers = false;
@@ -2639,9 +2946,15 @@ function renderImageControls() {
   $("#imageInfo").textContent = source ? `${source.imageData.width} × ${source.imageData.height} px` : "已保存的图案 · 换图可重新提取轮廓";
   const src = $("#vecSrcPreview");
   src.classList.toggle("hidden", !source);
+  $("#btnCompareOrig")?.classList.toggle("hidden", !source || Boolean(source.error));
   $("#vecNote").textContent = source?.error || "";
   if (source) {
     if (src.src !== source.url) src.src = source.url;
+    if (!source._imgEl && source.url) {
+      const im = new Image();
+      im.src = source.url;
+      source._imgEl = im;
+    }
     src.classList.toggle("picking", Boolean(source.eyedropper));
     $("#btnEyedropper").textContent = source.eyedropper ? "点原图去底" : "选背景色";
     const settings = source.error ? source : item.meta;
@@ -2909,6 +3222,7 @@ function mixedChips() {
 }
 async function previewMixedPlate(switching = false) {
   if (!state.plateQueue.length) return toast("请先点「+ 加入这枚」");
+  if (state.stackPreview) setStackPreview(false, false);
   startLayout();
   clearTimeout(state.regenTimer);
   const seq = ++state.genSeq;
@@ -2966,16 +3280,25 @@ function captureThumbnailPngB64() {
   } catch { return null; }
 }
 
-function exportShowcasePng() {
+async function exportShowcasePng() {
+  const uniqueCols = [...new Set(state.spec.palette)].sort((a, b) => relLum(b) - relLum(a));
+  const rimTxt = state.spec.rim_mode === "full" ? "燕尾贯穿芯" : "整圈实心芯";
+  let shareUrl = "https://ricoxyzo-blip.github.io/bridge-strand-studio/chip/";
+  try {
+    const built = await buildShareUrl();
+    if (built?.ok && built.url.length <= 540) shareUrl = built.url;
+  } catch {}
   const url = renderShowcaseCardPng({
     drawFaceFn: (cvs, fk, sz) => drawChipOnCanvas(cvs, fk, sz),
     title: state.faces.front.items.find((x) => x.type === "text")?.label || "自定义多色筹码",
-    subtitle: `${state.spec.diameter_mm} × ${(state.stats?.body_thickness_mm ?? state.spec.thickness_mm).toFixed(1)} mm · 筹码工坊`,
-    colors: state.spec.palette,
+    subtitle: `${state.spec.diameter_mm} × ${(state.stats?.body_thickness_mm ?? state.spec.thickness_mm).toFixed(1)} mm · ${rimTxt} · ELEGOO CC2`,
+    colors: uniqueCols,
+    colorNames: uniqueCols.map(swatchName),
+    shareUrl,
   });
   const a = document.createElement("a");
-  a.href = url; a.download = `chip_showcase_${state.spec.diameter_mm}mm.png`; a.click();
-  toast("已下载 1080×1080 展示图");
+  a.href = url; a.download = `chip_postcard_${state.spec.diameter_mm}mm.png`; a.click();
+  toast(shareUrl.includes("#r=") ? "已下载双面明信片（角落二维码扫码可直开同款）" : "已下载 1080×1080 双面明信片展示图");
 }
 
 function plateFilename(name) {
@@ -2987,19 +3310,45 @@ async function download3MF() {
   if (state.mixedPlate) return $("#btnExportMixedPlate3MF").click();
   toast("正在打包打印文件...");
   try {
+    const thumbB64 = captureThumbnailPngB64();
     const payload = {
       ...buildPayloadSpec(), plate_count: state.stats.plate_count,
-      thumbnail_png_b64: captureThumbnailPngB64(),
+      thumbnail_png_b64: thumbB64,
       recipe_json: { ...designRecipe(), spec: { ...state.spec, plate_count: state.stats.plate_count }, plateQueue: [] },
     };
     const { blob, filename: fname } = await apiDownload("export/3mf", payload, "chip.3mf");
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = plateFilename(fname); a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    // Open Post-Export Completion Dialog (display exact light-before-dark slicer load order)
+    // Open Artisanal Print Spec Card Dialog
+    const thumbImg = $("#doneThumbImg");
+    if (thumbImg && thumbB64) thumbImg.src = thumbB64;
+    const st = state.stats || {};
+    const est = st.print_estimate || {};
+    const thick = (st.body_thickness_mm ?? state.spec.thickness_mm ?? 3.0).toFixed(1);
+    const rimTxt = state.spec.rim_mode === "full" ? "燕尾贯穿芯" : "整圈实心芯";
+    const minTxt = est.estimated_minutes != null ? `约 ${Math.max(1, Math.round(est.estimated_minutes))} 分钟` : "--";
+    const wtTxt = est.single_chip_g != null ? `约 ${est.single_chip_g} g/枚` : "";
+    $("#doneSpecMeta").innerHTML = `<strong>${state.spec.diameter_mm} × ${thick} mm · ${rimTxt}</strong><div>${minTxt}${wtTxt ? ` · ${wtTxt}` : ""}</div>`;
     $("#doneFileName").textContent = plateFilename(fname);
     $("#doneWarning").textContent = $("#exportWarnings").textContent;
     const orderedColors = [...new Set(state.spec.palette)].sort((a, b) => relLum(b) - relLum(a));
     $("#doneColorsRow").innerHTML = orderedColors.map((c, idx) => `<span class="vec-swatch-chip"><i style="background:${c}"></i><span>${idx + 1}. ${swatchName(c)}</span></span>`).join("");
+    const pauseCard = $("#donePauseCard");
+    if (pauseCard) {
+      const cm = st.cavity_mode || "none";
+      const cavNames = { nfc: "NFC 贴纸", coin: "1 元硬币", magnet: "磁铁", washer: "钢垫片", custom: "自定义金属芯" };
+      if (cm !== "none" && st.nfc_pause_z_mm) {
+        const nm = cavNames[cm] || cm;
+        const tip = cm === "nfc"
+          ? "小贴士：封顶打印后可用手机贴近写入个人主页、Wi-Fi 或桌游规则卡；切片时请确认暂停标记生效。"
+          : "小贴士：放入前可在槽底点 1 滴胶水，封顶后摇晃无异响；切片时请确认暂停标记生效。";
+        pauseCard.classList.remove("hidden");
+        pauseCard.innerHTML = `<div class="cavity-alert-head"><span>第 ${st.nfc_pause_layer} 层（Z=${st.nfc_pause_z_mm}mm）暂停放入${nm}</span></div><div>${tip}</div>`;
+      } else {
+        pauseCard.classList.add("hidden");
+        pauseCard.textContent = "";
+      }
+    }
     $("#doneModal").showModal();
   } catch (err) { toast(friendlyError(err, "导出失败，请重试"), 3200); }
 }
@@ -3015,6 +3364,7 @@ async function downloadSTL() {
 function bindEvents() {
   bindLibrary();
   bindTray();
+  bindBatchDialog();
   for (const button of $$("dialog .modal-close")) button.onclick = () => button.closest("dialog").close();
   for (const dlg of $$("dialog.studio-dialog")) {
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
@@ -3034,8 +3384,31 @@ function bindEvents() {
     projMenuBtn.setAttribute("aria-expanded", String(!open));
   };
   projMenuPop.addEventListener("click", () => closeProjMenu());
-  document.addEventListener("click", (e) => { if (!e.target.closest("#projectMenuWrap")) closeProjMenu(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeProjMenu(); });
+
+  // Controllable Inspiration Dice scope dropdown
+  const remixBtn = $("#remixModeBtn"), remixPop = $("#remixMenuPop");
+  const closeRemixMenu = () => { remixPop?.classList.add("hidden"); remixBtn?.setAttribute("aria-expanded", "false"); };
+  if (remixBtn && remixPop) {
+    remixBtn.onclick = (e) => {
+      e.stopPropagation();
+      const open = remixPop.classList.toggle("hidden");
+      remixBtn.setAttribute("aria-expanded", String(!open));
+    };
+    remixPop.querySelectorAll("[data-rscope]").forEach((b) => {
+      b.onclick = () => {
+        state.remixScope = b.dataset.rscope;
+        remixPop.querySelectorAll("[data-rscope]").forEach((x) => x.classList.toggle("active", x === b));
+        closeRemixMenu();
+        $("#remix").click();
+      };
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#projectMenuWrap")) closeProjMenu();
+    if (!e.target.closest("#remixWrap")) closeRemixMenu();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeProjMenu(); closeRemixMenu(); } });
 
   $("#btnHelp").onclick = () => $("#helpModal").showModal();
   $("#btnCloseHelp").onclick = $("#btnHelpOk").onclick = () => $("#helpModal").close();
@@ -3043,6 +3416,7 @@ function bindEvents() {
   $("#btnDoneShowcase").onclick = exportShowcasePng;
   $("#btnResetAll").onclick = async () => {
     if (state.editCamera) toggleArtworkEditing();
+    if (state.stackPreview) setStackPreview(false, false);
     localStorage.removeItem(AUTOSAVE_KEY);
     set3DCam("front");
     state.plateQueue = [];
@@ -3070,9 +3444,61 @@ function bindEvents() {
   };
   $("#emptyFacePrompt").onclick = () => gotoStep(2);
 
-  $("#editArtwork").onclick = toggleArtworkEditing;
-  // Flip chip
-  $("#btnFlipFace").onclick = () => set3DCam(state.activeFace === "front" ? "back" : "front");
+  $("#editArtwork").onclick = () => toggleArtworkEditing();
+  // Flip chip with tactile coin-flip arc in 3D view (instant in 2D edit mode)
+  $("#btnFlipFace").onclick = () => {
+    const targetBack = state.activeFace === "front";
+    if (state.editCamera) return set3DCam(targetBack ? "back" : "front", 0);
+    if (state.stackPreview) setStackPreview(false, false);
+    const btn = $("#btnFlipFace");
+    btn.classList.add("flipping");
+    setTimeout(() => btn.classList.remove("flipping"), 440);
+    state.activeFace = targetBack ? "back" : "front";
+    renderStep2UI(); draw2D();
+    const canvas = $("#canvas3d");
+    const aspect = Math.max(1, canvas.clientHeight / Math.max(1, canvas.clientWidth));
+    const count = state.step !== 4 ? 1 : state.mixedPlate ? state.plateQueue.length : state.spec.plate_count || 1;
+    const dist = aspect * (state.step === 4 && (state.showBedIn3D || count > 1) ? 430 : frameWidth(state.spec) * 1.9);
+    const thick = state.stats?.body_thickness_mm ?? state.spec.thickness_mm ?? 3.0;
+    state.viewer3d?.animateCoinFlip(targetBack, dist, [0, 0, thick / 2], 440);
+    ["#camIsoBtn", "#camFrontBtn", "#camBackBtn", "#stackViewBtn"].forEach((s) => $(s)?.classList.remove("active"));
+    $("#camIsoBtn")?.classList.add("active");
+  };
+
+  // Inline double-click text editor actions
+  $("#inlineTextOk").onclick = () => commitInlineTextEditor();
+  $("#inlineTextInput").onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); commitInlineTextEditor(); }
+    else if (e.key === "Escape") { e.preventDefault(); closeInlineTextEditor(); }
+  };
+  $("#inlineTextInput").onblur = (e) => {
+    if (e.relatedTarget === $("#inlineTextOk")) return;
+    closeInlineTextEditor();
+  };
+
+  // Hold-to-compare original uploaded image directly on the chip face
+  const stopCompareOrig = () => {
+    if (!state.compareOrigActive) return;
+    state.compareOrigActive = false;
+    $("#btnCompareOrig")?.classList.remove("holding");
+    $("#compareOrigBadge")?.classList.add("hidden");
+    draw2D();
+  };
+  const compareBtn = $("#btnCompareOrig");
+  if (compareBtn) {
+    compareBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      if (!state.imageSources[state.activeFace]?.url) return;
+      state.compareOrigActive = true;
+      compareBtn.classList.add("holding");
+      $("#compareOrigBadge")?.classList.remove("hidden");
+      draw2D();
+    });
+    compareBtn.addEventListener("pointerup", stopCompareOrig);
+    compareBtn.addEventListener("pointerleave", stopCompareOrig);
+    compareBtn.addEventListener("pointercancel", stopCompareOrig);
+    window.addEventListener("blur", stopCompareOrig);
+  }
 
   // Inline floating toolbar
   const reorder = (dir) => {
@@ -3117,7 +3543,9 @@ function bindEvents() {
   $("#camIsoBtn").onclick = () => set3DCam("iso");
   $("#camFrontBtn").onclick = () => set3DCam("front");
   $("#camBackBtn").onclick = () => set3DCam("back");
+  $("#stackViewBtn").onclick = () => setStackPreview(!state.stackPreview);
   $("#toggleBedBtn").onclick = () => {
+    if (state.stackPreview) setStackPreview(false, false);
     state.showBedIn3D = !state.showBedIn3D;
     $("#toggleBedBtn").classList.toggle("active", state.showBedIn3D);
     state.viewer3d?.setGridVisible(state.showBedIn3D);
@@ -3130,6 +3558,7 @@ function bindEvents() {
   };
   $("#rngClipZ").oninput = (e) => {
     const v = parseFloat(e.target.value);
+    if (v < +$("#rngClipZ").max && state.stackPreview) setStackPreview(false, false);
     state.viewer3d?.setClipZ(v >= +$("#rngClipZ").max ? 999 : v);
   };
 
@@ -3234,7 +3663,36 @@ function bindEvents() {
     applyVectorizedImage({ removeBg: true, bgPickRgb: Array.from(data.slice(i, i + 3)) });
   };
 
-  // Text & QR
+  // Text, 3-Zone Medallion Skeletons & QR
+  $$("[data-medallion]").forEach((b) => {
+    b.onclick = async () => {
+      const kind = b.dataset.medallion;
+      const face = getFace(state.activeFace);
+      const pal = state.spec.palette;
+      const hiSlot = highContrastSlot(state.spec.slot_map.base ?? 0, pal);
+      const mainText = ($("#txtGraphicInput").value || "").trim() || "MAKER CLUB";
+      const nonText = face.items.filter((x) => x.type !== "text" && x.type !== "qr");
+      let centerItem = nonText[0] || null;
+      if (!centerItem && kind !== "badge") {
+        centerItem = makeIconItem("compass", hiSlot);
+      }
+      if (kind === "tri") {
+        face.items = centerItem ? [{ ...centerItem, transform: { x: 0, y: 0, scale: 0.66, rotateDeg: 0 } }] : [];
+        await addTextItem(state.activeFace, mainText, "top_arc", { fontId: state.textFontId, slot: hiSlot });
+        await addTextItem(state.activeFace, "EST. 2026", "bot_arc", { fontId: state.textFontId, slot: hiSlot });
+        toast("已套用三段纪念币构图（双击文字可原地改字）");
+      } else if (kind === "ring") {
+        face.items = centerItem ? [{ ...centerItem, transform: { x: 0, y: 0, scale: 0.64, rotateDeg: 0 } }] : [];
+        await addTextItem(state.activeFace, mainText, "ring", { fontId: state.textFontId, slot: hiSlot });
+        toast("已套用整圈环绕构图");
+      } else {
+        face.items = centerItem ? [{ ...centerItem, transform: { x: 0, y: 0, scale: 1.05, rotateDeg: 0 } }] : [];
+        if (!centerItem) await addTextItem(state.activeFace, mainText, "straight", { fontId: state.textFontId, slot: hiSlot });
+        toast("已切为居中单徽章构图");
+      }
+      pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
+    };
+  });
   $$("#txtModeBtns .pill-btn").forEach((b) => b.onclick = () => { state.txtMode = b.dataset.tm; $$("#txtModeBtns .pill-btn").forEach((x) => x.classList.toggle("active", x === b)); });
   $("#btnApplyText").onclick = async () => {
     const face = getFace(state.activeFace);
@@ -3270,6 +3728,7 @@ function bindEvents() {
   $$("#nozzleBtns .pill-btn").forEach((b) => b.onclick = () => { state.spec.nozzle_mm = parseFloat(b.dataset.nozzle); state.spec.layer_height_mm = state.spec.nozzle_mm === 0.2 ? 0.1 : 0.2; pushHistory(); renderStep4UI(); if (state.mixedPlate) previewMixedPlate(); else scheduleRegenerate(50); });
   const quantity = $("#printQuantity");
   function setQuantity(n, delay) {
+    if (n > 1 && state.stackPreview) setStackPreview(false, false);
     state.mixedPlate = false;
     state.spec.plate_count = n;
     state.showBedIn3D = n>1;
@@ -3291,12 +3750,33 @@ function bindEvents() {
   quantity.onkeydown = e => { if (e.key==="Enter") quantity.blur(); };
   $$("#expCountBtns .pill-btn").forEach(b => b.onclick = () => setQuantity(+b.dataset.cnt,50));
   $$("#cavityModeBtns .pill-btn").forEach((b) => b.onclick = () => {
-    state.spec.cavity_mode = b.dataset.cav;
-    state.spec.nfc_slot = b.dataset.cav === "nfc";
+    const c = b.dataset.cav;
+    if (c === "washer") {
+      const sel = $("#washerPresetSel")?.value || "m8";
+      state.spec.cavity_mode = sel === "custom" ? "custom" : "washer";
+      if (sel === "m8") { state.spec.washer_diameter_mm = 24.4; state.spec.washer_height_mm = 2.0; }
+      else if (sel === "m10") { state.spec.washer_diameter_mm = 30.4; state.spec.washer_height_mm = 2.5; }
+    } else {
+      state.spec.cavity_mode = c;
+    }
+    state.spec.nfc_slot = state.spec.cavity_mode === "nfc";
     pushHistory(); renderStep4UI(); scheduleRegenerate(50);
   });
+  $("#washerPresetSel").onchange = (e) => {
+    const v = e.target.value;
+    if (v === "m8") { state.spec.cavity_mode = "washer"; state.spec.washer_diameter_mm = 24.4; state.spec.washer_height_mm = 2.0; }
+    else if (v === "m10") { state.spec.cavity_mode = "washer"; state.spec.washer_diameter_mm = 30.4; state.spec.washer_height_mm = 2.5; }
+    else { state.spec.cavity_mode = "custom"; state.spec.custom_diameter_mm = parseFloat($("#customCoreD").value) || 22.0; state.spec.custom_height_mm = parseFloat($("#customCoreH").value) || 2.0; }
+    pushHistory(); renderStep4UI(); scheduleRegenerate(50);
+  };
+  $("#customCoreD").onchange = $("#customCoreH").onchange = () => {
+    state.spec.cavity_mode = "custom";
+    state.spec.custom_diameter_mm = Math.max(8, Math.min(state.spec.diameter_mm - 5, parseFloat($("#customCoreD").value) || 22.0));
+    state.spec.custom_height_mm = Math.max(0.6, Math.min(5.0, parseFloat($("#customCoreH").value) || 2.0));
+    pushHistory(); renderStep4UI(); scheduleRegenerate(60);
+  };
   $$("#holeStyleGrid .pill-btn").forEach((b) => b.onclick = () => { state.spec.hole_style = b.dataset.hole; pushHistory(); renderStep4UI(); draw2D(); scheduleRegenerate(50); });
-  $$("#backPlateBtns .pill-btn").forEach((b) => b.onclick = () => { state.spec.back_plate_type = b.dataset.plate; pushHistory(); renderStep4UI(); scheduleRegenerate(50); });
+  $$("#backPlateBtns .pill-btn").forEach((b) => b.onclick = () => { state.spec.back_plate_type = b.dataset.plate; state.viewer3d?.setBackPlateType(state.spec.back_plate_type); pushHistory(); renderStep4UI(); scheduleRegenerate(50); });
   $("#selCraftMode").onchange = (e) => { state.spec.craft_mode = e.target.value; pushHistory(); scheduleRegenerate(50); };
 
   $("#btnAddToPlate").onclick = () => {
@@ -3341,6 +3821,16 @@ function bindEvents() {
   };
   $("#btnOptimizeAll").onclick = async () => {
     try {
+      let fixedAny = false;
+      // 1) Auto-fix any QR scannability / contrast / boundary issues
+      for (const fk of ["front", "back"]) {
+        const sc = verifyQrFaceScannable(fk);
+        const qrFail = (state.printability?.[fk]?.checks || []).some((c) => c.level !== "pass" && (c.id === "qr_contrast" || c.id === "qr_size" || c.id === "margin"));
+        if ((sc && !sc.ok) || qrFail) {
+          if (fixQrFaceAuto(fk)) fixedAny = true;
+        }
+      }
+      // 2) Auto-fix fine strokes / tiny islands on icons & uploaded images
       const edits = [];
       for (const fk of ["front", "back"].filter(canPolish)) {
         for (const it of getFace(fk).items) {
@@ -3353,10 +3843,11 @@ function bindEvents() {
           edits.push([it, layers]);
         }
       }
-      if (!edits.length) return toast("已保留原图，建议手动放大图案再检查。");
-      for (const [it, layers] of edits) it.layersRaw = layers;
-      pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40); toast("已处理细节，请复查轮廓和内孔。");
-    } catch (err) { toast(friendlyError(err, "处理失败，已保留原图"), 3200); }
+      for (const [it, layers] of edits) { it.layersRaw = layers; fixedAny = true; }
+      if (!fixedAny) return toast("当前图案已是最优状态，如仍偏细可改用 0.2mm 喷嘴。");
+      pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
+      toast("已一键自动优化图案与二维码（Ctrl+Z 可撤销）");
+    } catch (err) { toast(friendlyError(err, "自动修复失败，已保留原图"), 3200); }
   };
   $("#btnDownload3MF").onclick = download3MF;
   $("#btnDownloadSTL").onclick = downloadSTL;
@@ -3393,7 +3884,7 @@ function bindEvents() {
     if (inInput || !state.editCamera) return;
     const sel = getSelectedItem();
     if (!sel || state.step === 4) return;
-    const step = e.shiftKey ? 1.0 : 0.1;
+    const step = e.shiftKey ? 2.0 : 0.5;
     if (e.key === "ArrowLeft") { sel.transform.x = +(sel.transform.x - step).toFixed(2); draw2D(); scheduleRegenerate(120); }
     else if (e.key === "ArrowRight") { sel.transform.x = +(sel.transform.x + step).toFixed(2); draw2D(); scheduleRegenerate(120); }
     else if (e.key === "ArrowUp") { sel.transform.y = +(sel.transform.y + step).toFixed(2); draw2D(); scheduleRegenerate(120); }
@@ -3479,48 +3970,201 @@ function publicRecipe() {
   return { app: "chip_studio", spec, faces };
 }
 
+/* ---- Zero-Login Compact URL Share Link (#r=...) ---- */
+function bytesToB64Url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function b64UrlToBytes(str) {
+  const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function compressUtf8(text) {
+  const raw = new TextEncoder().encode(text);
+  if (typeof CompressionStream === "function") {
+    const cs = new CompressionStream("deflate-raw");
+    const w = cs.writable.getWriter();
+    w.write(raw); w.close();
+    const buf = await new Response(cs.readable).arrayBuffer();
+    return "z" + bytesToB64Url(new Uint8Array(buf));
+  }
+  return "p" + bytesToB64Url(raw);
+}
+async function decompressUtf8(token) {
+  const kind = token[0];
+  const bytes = b64UrlToBytes(token.slice(1));
+  if (kind === "z" && typeof DecompressionStream === "function") {
+    const ds = new DecompressionStream("deflate-raw");
+    const w = ds.writable.getWriter();
+    w.write(bytes); w.close();
+    const buf = await new Response(ds.readable).arrayBuffer();
+    return new TextDecoder().decode(buf);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function packSharePayload() {
+  const sp = state.spec;
+  let hasUploadImg = false;
+  const packFace = (fk) => (state.faces[fk]?.items || [])
+    .filter((it) => it.visible !== false)
+    .map((it) => {
+      const tf = it.transform || defaultTf();
+      const tArr = [+((tf.x || 0).toFixed(2)), +((tf.y || 0).toFixed(2)), +((tf.scale || 1).toFixed(2)), Math.round(tf.rotateDeg || 0)];
+      const slot = it.layersRaw?.[0]?.slot ?? 1;
+      if (it.type === "icon" && it.meta?.iconId && !it.meta.iconId.startsWith("art_")) {
+        return { t: "i", id: it.meta.iconId, s: slot, tf: tArr, w: it.warp && it.warp !== "straight" ? it.warp : undefined };
+      }
+      if (it.type === "text") {
+        return { t: "x", v: it.meta?.text || it.label, f: it.meta?.font || "harmony", m: it.meta?.mode || "straight", s: slot, tf: tArr };
+      }
+      if (it.type === "qr") {
+        return { t: "q", v: it.meta?.text || "", st: it.meta?.style || "square", s: slot, tf: tArr };
+      }
+      hasUploadImg = true;
+      return null;
+    })
+    .filter(Boolean);
+  return {
+    hasUploadImg,
+    payload: {
+      v: 1,
+      s: {
+        o: sp.outline || "circle",
+        d: sp.diameter_mm,
+        th: sp.thickness_mm,
+        id: sp.inlay_depth_mm,
+        rw: sp.rim_width_mm,
+        rs: sp.rim_style,
+        rm: sp.rim_mode,
+        rc: sp.rim_count,
+        ir: sp.inner_ring_style,
+        hs: sp.hole_style,
+        ep: sp.edge_profile,
+        gr: sp.inner_groove_mm || 0,
+        cm: sp.craft_mode || "flush",
+        cav: sp.cavity_mode || "none",
+        fn: sp.finish_style || "matte",
+        p: sp.palette,
+        sm: sp.slot_map,
+      },
+      f: packFace("front"),
+      b: packFace("back"),
+    },
+  };
+}
+
+async function buildShareUrl() {
+  const { hasUploadImg, payload } = packSharePayload();
+  if (hasUploadImg) return { ok: false, reason: "uploaded_image" };
+  const token = await compressUtf8(JSON.stringify(payload));
+  const base = location.origin === "null" ? "https://ricoxyzo-blip.github.io/bridge-strand-studio/chip/" : `${location.origin}${location.pathname}`;
+  const url = `${base}#r=${token}`;
+  if (url.length > 3600) return { ok: false, reason: "too_long" };
+  return { ok: true, url };
+}
+
+async function applySharedHash(token) {
+  const data = JSON.parse(await decompressUtf8(token));
+  if (!data?.s || !Array.isArray(data.s.p)) throw new Error("invalid share token");
+  const s = data.s;
+  state.spec = {
+    ...structuredClone(state.presets.default_spec),
+    outline: s.o || "circle",
+    diameter_mm: Number(s.d || 40),
+    thickness_mm: Number(s.th || 3.0),
+    inlay_depth_mm: Number(s.id || 0.8),
+    rim_width_mm: Number(s.rw || 4.2),
+    rim_style: s.rs || "segments",
+    rim_mode: s.rm || "eco",
+    rim_count: Number(s.rc || 6),
+    inner_ring_style: s.ir || "dashes",
+    hole_style: s.hs || "none",
+    edge_profile: s.ep || "chamfer",
+    inner_groove_mm: Number(s.gr || 0),
+    craft_mode: s.cm || "flush",
+    cavity_mode: s.cav || "none",
+    nfc_slot: s.cav === "nfc",
+    finish_style: s.fn || "matte",
+    palette: s.p.slice(0, 8),
+    slot_map: { ...state.presets.default_spec.slot_map, ...(s.sm || {}) },
+  };
+  state.faces = { front: { items: [], selectedId: null }, back: { items: [], selectedId: null } };
+  const restoreFace = async (fk, arr) => {
+    for (const entry of arr || []) {
+      const tf = { x: entry.tf?.[0] || 0, y: entry.tf?.[1] || 0, scale: entry.tf?.[2] || 1, rotateDeg: entry.tf?.[3] || 0 };
+      if (entry.t === "i") {
+        const it = makeIconItem(entry.id, entry.s);
+        it.transform = tf;
+        if (entry.w) it.warp = entry.w;
+        state.faces[fk].items.push(it);
+      } else if (entry.t === "x") {
+        await addTextItem(fk, entry.v, entry.m || "straight", { fontId: entry.f || "harmony", slot: entry.s, transform: tf });
+      } else if (entry.t === "q") {
+        const qr = qrToVectorPaths(entry.v || "https://elegoo.com", +(Math.max(15, Math.min(25, state.spec.diameter_mm * 0.49))).toFixed(1), "M", 1, entry.st || "square");
+        state.faces[fk].items.push({
+          id: uid("qr"), type: "qr", label: "二维码",
+          layersRaw: [{ slot: entry.s ?? 1, label: "二维码", paths: qr.paths }],
+          meta: { kind: "qr", text: entry.v, module_mm: qr.moduleMm, version: qr.version, style: entry.st || "square", qrSize: qr.qrSize, quietModules: qr.quietModules, boxSizeMm: qr.boxSizeMm, grid: qr.grid },
+          transform: tf, visible: true,
+        });
+      }
+    }
+    state.faces[fk].selectedId = null;
+  };
+  await restoreFace("front", data.f);
+  await restoreFace("back", data.b);
+  state.activeTemplate = "custom";
+}
+
 function bindSharing() {
-  const dialog = $("#shareDialog"), form = $("#shareForm"), link = $("#shareLink"), copy = $("#shareCopy"), status = $("#shareStatus");
-  let shareText = "";
-  $("#shareTemplate").onclick = () => {
-    form.reset(); link.hidden = true; copy.hidden = true; shareText = "";
-    $("#shareName").value = currentProject?.name || "";
+  const dialog = $("#shareDialog"), copyBtn = $("#btnCopyShareUrl"), status = $("#shareStatus");
+  const openShare = async () => {
     const recipe = publicRecipe();
-    ["front", "back"].forEach((side,i) => drawChipOnCanvas(form.querySelectorAll("canvas")[i], side, 240, recipe.spec, recipe.faces[side]));
-    const qr = Object.values(recipe.faces).some(f => f.items.some(it => it.type === "qr"));
-    $("#shareNotice").textContent = (qr ? "含二维码，扫码内容也会公开。 " : "") +
-      "只包含上图两面的可见图案和筹码参数，不含原图、隐藏图层、混排和收纳盒。";
-    status.textContent = "点击准备后会自动下载备份，并复制可粘贴到 GitHub 的投稿内容。";
+    ["front", "back"].forEach((side, i) => drawChipOnCanvas(dialog.querySelectorAll("canvas")[i], side, 240, recipe.spec, recipe.faces[side]));
+    const built = await buildShareUrl().catch(() => ({ ok: false, reason: "err" }));
+    if (built.ok) {
+      copyBtn.disabled = false;
+      copyBtn.textContent = "一键复制同款分享链接";
+      $("#shareNotice").textContent = "已生成精简同款链接，发到微信/群聊/小红书，点开即可直接复刻继续改。";
+      copyBtn.dataset.url = built.url;
+    } else {
+      copyBtn.disabled = true;
+      copyBtn.textContent = "含自定义传图 · 请用下方配方或 .3MF 分享";
+      $("#shareNotice").textContent = "当前设计包含本地上传图片，建议点下方「下载配方文件」或直接发导出的 .3MF，对方拖进页面就能打开继续编辑。";
+      copyBtn.dataset.url = "";
+    }
+    status.textContent = "无需登录账号，也不会上传到任何第三方服务器。";
     dialog.showModal();
   };
-  form.oninput = () => { link.hidden = true; copy.hidden = true; shareText = ""; status.textContent = "名称变更后需要重新准备投稿内容。"; };
-  form.onsubmit = e => {
-    e.preventDefault();
-    const name = $("#shareName").value.trim();
-    if (!name) return;
-    const entry = { id: uid("shared"), name, author: $("#shareAuthor").value.trim() || "匿名", recipe: publicRecipe() };
-    shareText = JSON.stringify(entry);
-    const file = new Blob([shareText], { type: "text/plain;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(file); a.download = entry.id + ".txt"; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    copy.hidden = false;
-    copy.textContent = "已复制 · 再复制一次";
-    navigator.clipboard?.writeText(shareText).then(() => {
-      copy.textContent = "已复制投稿内容";
-      status.textContent = "已下载备份并复制内容。打开 GitHub 后粘贴到正文即可。";
-    }).catch(() => {
-      status.textContent = "文件已下载。点击“复制投稿内容”后，再粘贴到 GitHub 正文。";
-    });
-    link.href = "https://github.com/ricoxyzo-blip/bridge-strand-studio/issues/new?" + new URLSearchParams({
-      title: "[筹码模板] " + name, body: "请将 Chip Studio 投稿内容粘贴到这里。\n\n确认你拥有作品的公开权，并允许社区收录后再提交。"
-    });
-    link.hidden = false;
+  $("#shareTemplate").onclick = () => { $("#library")?.close(); openShare(); };
+  if ($("#openShareQuick")) $("#openShareQuick").onclick = openShare;
+  copyBtn.onclick = async () => {
+    const url = copyBtn.dataset.url;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      copyBtn.textContent = "已复制分享链接";
+      status.textContent = "链接已复制到剪贴板，发给好友点开即可直接还原同款！";
+      toast("已复制同款分享链接");
+    } catch {
+      status.textContent = "浏览器限制了自动复制，请下载下方配方文件发送。";
+    }
   };
-  copy.onclick = async () => {
-    if (!shareText) return;
-    try { await navigator.clipboard.writeText(shareText); copy.textContent = "已复制投稿内容"; status.textContent = "已复制。打开 GitHub 后粘贴到正文即可。"; }
-    catch { status.textContent = "浏览器阻止了复制，请使用已下载的投稿文件作为附件。"; }
+  $("#btnSharePostcard").onclick = () => exportShowcasePng();
+  $("#btnShareFile").onclick = () => {
+    const recipe = designRecipe();
+    const blob = new Blob([JSON.stringify(recipe)], { type: "application/json;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `chip_recipe_${state.spec.diameter_mm}mm.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast("已下载配方文件，拖回本页面即可打开编辑");
   };
 }
 
@@ -3532,22 +4176,25 @@ function bindLibrary() {
     if (communityLoaded || loading) return;
     loading = true;
     const url = "https://raw.githubusercontent.com/ricoxyzo-blip/bridge-strand-studio/main/chip_studio/web/community.json";
-    try {
-      let res = await fetch(url, { signal: AbortSignal.timeout(4000) }).catch(() => null);
-      if (!res?.ok) res = await fetch("./community.json");
-      if (!res.ok) throw Error();
-      const rows = await res.json();
+    const ingest = (rows) => {
+      if (!Array.isArray(rows)) return;
       for (const row of rows) {
         const { faces, spec } = row?.recipe || {};
         if (!/^shared_[a-z0-9_]+$/.test(row?.id) || entries.some(t => t.id === row.id) ||
             !Array.isArray(spec?.palette) || !spec.palette.every(c => /^#[0-9a-f]{6}$/i.test(c)) ||
             !["front", "back"].every(side => Array.isArray(faces?.[side]?.items) &&
               faces[side].items.every(it => /^[a-z0-9_]+$/i.test(it.id) && Array.isArray(it.layersRaw)))) continue;
-        entries.push({ ...row, group: "社区" });
+        entries.push({ ...row, group: "工坊案例" });
       }
-      communityLoaded = true;
+    };
+    try {
+      const localRes = await fetch("./community.json").catch(() => null);
+      if (localRes?.ok) ingest(await localRes.json());
+      const remoteRes = await fetch(url, { signal: AbortSignal.timeout(3000) }).catch(() => null);
+      if (remoteRes?.ok) ingest(await remoteRes.json());
+      communityLoaded = entries.some(t => t.group === "工坊案例");
     } catch {
-      communityLoaded = false;
+      communityLoaded = entries.some(t => t.group === "工坊案例");
     } finally {
       loading = false;
       if (!projects && library.open) display();
@@ -3564,12 +4211,12 @@ function bindLibrary() {
     const list = projects ? cards : entries;
     const query = search.value.trim().toLowerCase();
     groups.replaceChildren();
-    for (const key of new Set(["全部", ...(!projects ? ["收藏", "社区"] : []), ...list.map(t => t.group)])) {
+    for (const key of new Set(["全部", ...(!projects ? ["收藏", "工坊案例"] : []), ...list.map(t => t.group)])) {
       const button = document.createElement("button");
       button.textContent = key;
       button.classList.toggle("active", key === filter);
       button.onclick = () => { filter = key;
-        if (!projects && (key === "社区" || (key === "收藏" && [...favorites].some(id => id.startsWith("shared_"))))) loadCommunity();
+        if (!projects && (key === "工坊案例" || (key === "收藏" && [...favorites].some(id => id.startsWith("shared_"))))) loadCommunity();
         display(); };
       groups.append(button);
     }
@@ -3584,7 +4231,7 @@ function bindLibrary() {
       btn.className = "tpl-card";
       btn.innerHTML = (projects ? '<img alt="">' : '<canvas width="220" height="220"></canvas>') + "<span></span><small></small>";
       btn.querySelector("span").textContent = t.name;
-      btn.querySelector("small").textContent = projects ? t.group + " · " + new Date(t.updated).toLocaleDateString() : t.recipe ? "社区 · " + t.author : t.art ? t.group + " · 双面" : t.group + " · " + palette.name;
+      btn.querySelector("small").textContent = projects ? t.group + " · " + new Date(t.updated).toLocaleDateString() : t.recipe ? "工坊案例 · " + t.author : t.art ? t.group + " · 双面" : t.group + " · " + palette.name;
       if (projects) btn.firstChild.src = t.thumb;
       else if (t.recipe) drawChipOnCanvas(btn.firstChild, "front", 220, t.recipe.spec, t.recipe.faces.front);
       else drawMiniChip(btn.firstChild, { ...state.spec, ...templateStyle(t) }, t);
@@ -3629,14 +4276,14 @@ function bindLibrary() {
     }
     if (!grid.children.length) {
       const empty = document.createElement("p");
-      empty.textContent = !projects && filter === "社区" && !query ?
-        (loading ? "正在读取社区模板…" : communityLoaded ? "还没有收录作品，欢迎投稿当前设计。" : "社区库暂时无法连接，点击「社区」重试。") : projects && !cards.length ? "还没有项目。点击顶部「保存」，为当前设计命名。" :
+      empty.textContent = !projects && filter === "工坊案例" && !query ?
+        (loading ? "正在读取工坊案例…" : communityLoaded ? "暂无案例。" : "案例暂时无法加载，点击「工坊案例」重试。") : projects && !cards.length ? "还没有项目。点击顶部「保存」，为当前设计命名。" :
         filter === "收藏" && !query ? "点模板右上角的星标即可收藏。" : "没有匹配的款式，试试其他关键词。";
       grid.append(empty);
     }
     grid.scrollTop = 0;
     $("#shareTemplate").hidden = projects;
-    note.textContent = !projects && filter === "社区" ? "经审核收录的公开作品 · 套用后可修改并保存为自己的项目。" : projects ? "项目仅保存在此浏览器和当前网址下。清理网站数据前请导出 3MF 备份。" :
+    note.textContent = !projects && filter === "工坊案例" ? "精选双面成品案例 · 套用后可自由修改并分享给好友。" : projects ? "项目仅保存在此浏览器和当前网址下。清理网站数据前请导出 3MF 备份。" :
       "选中模板会替换正反面，可撤销。保留自己的图案请使用「只换边框」。";
   }
 
@@ -3684,19 +4331,185 @@ function bindLibrary() {
   $("#saveCopy").onclick = () => saveCurrent(true);
 }
 
+function bindBatchDialog() {
+  const dlg = $("#batchDialog");
+  if (!dlg) return;
+  $("#openBatchDialog").onclick = () => dlg.showModal();
+  $$("#batchTabs .sub-tab").forEach((b) => {
+    b.onclick = () => {
+      const tab = b.dataset.btab;
+      $$("#batchTabs .sub-tab").forEach((x) => x.classList.toggle("active", x === b));
+      $("#batchSetPane").classList.toggle("hidden", tab !== "set");
+      $("#batchRosterPane").classList.toggle("hidden", tab !== "roster");
+    };
+  });
+
+  $("#btnFillSerial12").onclick = () => {
+    $("#batchRosterInput").value = Array.from({ length: 12 }, (_, i) => `NO.${String(i + 1).padStart(3, "0")}`).join("\n");
+  };
+  $("#btnFillTables10").onclick = () => {
+    $("#batchRosterInput").value = Array.from({ length: 10 }, (_, i) => `${i + 1} 号桌`).join("\n");
+  };
+
+  $("#btnBatchOpenTray").onclick = () => {
+    const vals = ($("#batchDenoms").value || "").split(/[,，\s]+/).map((s) => s.trim()).filter((s) => /^\d{1,4}$/.test(s)).slice(0, 6);
+    if (vals.length >= 2) {
+      state.tray.labels = vals;
+      state.tray.capacity = Math.max(1, Math.min(20, parseInt($("#batchSetQty").value, 10) || 4));
+    }
+    dlg.close();
+    state.accessoryMode = "tray";
+    $("#openTray").click();
+  };
+
+  $("#btnRunBatchSet").onclick = async () => {
+    const rawVals = ($("#batchDenoms").value || "").split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12);
+    if (!rawVals.length) return toast("请输入至少 1 个分值");
+    const qty = Math.max(1, Math.min(50, parseInt($("#batchSetQty").value, 10) || 4));
+    const mirrorBack = $("#batchBackMode").value === "mirror";
+    const btn = $("#btnRunBatchSet");
+    btn.disabled = true; btn.textContent = "正在生成整套…";
+    try {
+      const presets = state.presets.chip_set_presets || [];
+      const baseSpec = buildPayloadSpec();
+      const newQueue = [];
+      for (let i = 0; i < rawVals.length; i++) {
+        const val = rawVals[i];
+        const palPreset = presets.find((p) => p.value === val) || presets[i % Math.max(1, presets.length)];
+        const colors = palPreset ? [...palPreset.colors] : [...state.spec.palette];
+        const slots = palPreset ? { ...palPreset.slots } : { ...state.spec.slot_map };
+        const txtSlot = highContrastSlot(slots.base ?? 0, colors);
+        const fPaths = await fetchCrispText(val, "narrow", "straight", 18.0, 9.0);
+        const frontLayers = [{ slot: txtSlot, paths: fPaths }];
+        const backLayers = mirrorBack ? [{ slot: txtSlot, paths: fPaths }] : structuredClone(baseSpec.back_layers || []);
+        newQueue.push({
+          ...structuredClone(baseSpec),
+          plate_count: 1,
+          palette: colors,
+          slot_map: slots,
+          front_layers: frontLayers,
+          back_layers: backLayers,
+          mix_qty: qty,
+          mix_name: `${val} 分`,
+        });
+      }
+      state.plateQueue = newQueue;
+      dlg.close();
+      pushHistory();
+      renderStep4UI();
+      await previewMixedPlate();
+      toast(`已生成 ${newQueue.length} 款分值 × ${qty} 枚整套混排！`, 3200);
+    } catch (err) {
+      toast(friendlyError(err, "整套生成失败"), 3200);
+    } finally {
+      btn.disabled = false; btn.textContent = "生成整套并混排";
+    }
+  };
+
+  $("#btnRunBatchRoster").onclick = async () => {
+    const lines = ($("#batchRosterInput").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 40);
+    if (!lines.length) return toast("请至少粘贴 1 行文字或编号");
+    const qty = Math.max(1, Math.min(20, parseInt($("#batchRosterQty").value, 10) || 1));
+    const bothSides = $("#batchRosterSide").value === "both";
+    const btn = $("#btnRunBatchRoster");
+    btn.disabled = true; btn.textContent = `正在生成 ${lines.length} 款…`;
+    try {
+      const baseSpec = buildPayloadSpec();
+      const baseSlot = state.spec.slot_map.base ?? 0;
+      const hiSlot = highContrastSlot(baseSlot, state.spec.palette);
+      const frontTextItem = state.faces.front.items.find((x) => x.visible !== false && x.type === "text");
+      const fontId = frontTextItem?.meta?.font || state.textFontId || "harmony";
+      const txtMode = frontTextItem?.meta?.mode || "straight";
+      const tf = frontTextItem?.transform ? { ...frontTextItem.transform } : defaultTf();
+      const txtSlot = frontTextItem?.layersRaw?.[0]?.slot ?? hiSlot;
+      const keepOtherFront = state.faces.front.items.filter((x) => x.visible !== false && x !== frontTextItem);
+
+      const newQueue = [];
+      for (const line of lines) {
+        const paths = await fetchCrispText(line, fontId, txtMode, txtMode === "straight" ? 18.0 : 19.0, txtMode === "straight" ? 7.0 : 0.0);
+        const placedTxt = { slot: txtSlot, paths: transformPaths(paths, tf) };
+        const frontLayers = [];
+        for (const ot of keepOtherFront) {
+          for (const lr of getItemCompiled(ot)) frontLayers.push({ slot: lr.slot, paths: lr.paths });
+        }
+        frontLayers.push(placedTxt);
+        const backLayers = bothSides ? [structuredClone(placedTxt)] : structuredClone(baseSpec.back_layers || []);
+        newQueue.push({
+          ...structuredClone(baseSpec),
+          plate_count: 1,
+          front_layers: frontLayers,
+          back_layers: backLayers,
+          mix_qty: qty,
+          mix_name: line.slice(0, 12),
+        });
+      }
+      state.plateQueue = newQueue;
+      dlg.close();
+      pushHistory();
+      renderStep4UI();
+      await previewMixedPlate();
+      toast(`已批量生成 ${newQueue.length} 款名单筹码，可直接导出全部盘 ZIP！`, 3400);
+    } catch (err) {
+      toast(friendlyError(err, "批量生成失败"), 3200);
+    } finally {
+      btn.disabled = false; btn.textContent = "批量生成整盘混排";
+    }
+  };
+}
+
 function bindTray() {
   const dialog = $("#trayDialog"), canvas = $("#trayCanvas"), labels = $("#trayLabels");
   const count = $("#trayCount"), capacity = $("#trayCapacity"), stats = $("#trayStats");
-  const fitSel = $("#trayFit"), colorSel = $("#trayColor");
+  const fitSel = $("#trayFit"), colorSel = $("#trayColor"), standSlotsSel = $("#standSlots");
   const download = $("#downloadTray"), kit = $("#downloadBox"), fitRingBtn = $("#downloadFitRing");
   let viewer, seq = 0, timer;
   for (let i = 1; i <= 20; i++) capacity.add(new Option(i + " 枚", i));
   const part = $("#trayPart"), stack = $("#trayStack");
-  const body = () => ({ spec: state.spec, tray: { ...state.tray, lid: part.value === "lid", fit: fitSel.value, color: colorSel.value } });
+
+  function syncPartOptions() {
+    const mode = state.accessoryMode || "tray";
+    part.replaceChildren();
+    if (mode === "clicker") {
+      part.add(new Option("装好效果", "loaded"));
+      part.add(new Option("按键底座 · 免支撑", "base"));
+      part.add(new Option("MX 轴帽托盘 · 免支撑", "cap"));
+    } else if (mode === "stand") {
+      part.add(new Option("放上筹码效果", "loaded"));
+      part.add(new Option("空展架 · 14° 免支撑", "rack"));
+    } else {
+      part.add(new Option("装满效果", "loaded"));
+      part.add(new Option(state.spec.outline && state.spec.outline !== "circle" ? "平底分格座" : "弧槽底座", "rack"));
+      part.add(new Option("上盖 · 打印朝向", "lid"));
+    }
+    part.value = "loaded";
+  }
+
+  function syncAccessoryModeUI() {
+    const mode = state.accessoryMode || "tray";
+    $$("#accessoryModeTabs .acc-tab").forEach((b) => b.classList.toggle("active", b.dataset.amode === mode));
+    dialog.querySelectorAll(".tray-only").forEach((el) => el.classList.toggle("hidden", mode !== "tray"));
+    dialog.querySelectorAll(".stand-only").forEach((el) => el.classList.toggle("hidden", mode !== "stand"));
+    kit.classList.toggle("hidden", mode === "stand");
+    download.classList.toggle("btn-primary", mode === "stand");
+    download.classList.toggle("btn-secondary", mode !== "stand");
+    syncPartOptions();
+  }
+
+  const body = () => {
+    const mode = state.accessoryMode || "tray";
+    if (mode === "clicker") {
+      return { spec: state.spec, tray: { mode: "clicker", subpart: part.value, fit: fitSel.value, color: colorSel.value } };
+    }
+    if (mode === "stand") {
+      return { spec: state.spec, tray: { mode: "stand", stand_slots: +(standSlotsSel?.value || 1), fit: fitSel.value, color: colorSel.value, preview: part.value === "loaded" } };
+    }
+    return { spec: state.spec, tray: { ...state.tray, mode: "tray", lid: part.value === "lid", fit: fitSel.value, color: colorSel.value } };
+  };
+
   function populateTrayColors() {
     const cur = state.tray.color || "#326C65";
     colorSel.replaceChildren();
-    const opts = [["#326C65", "牌桌深绿（默认）"]];
+    const opts = [["#326C65", "牌桌深绿"]];
     for (const hex of [...new Set(state.spec.palette || [])]) {
       if (!opts.some(([h]) => h.toUpperCase() === hex.toUpperCase())) opts.push([hex, swatchName(hex)]);
     }
@@ -3733,34 +4546,53 @@ function bindTray() {
   function refresh() {
     const request = ++seq;
     clearTimeout(timer);
+    const mode = state.accessoryMode || "tray";
     kit.disabled = download.disabled = fitRingBtn.disabled = true;
-    $("#trayTotal").textContent = count.value + " 排 × " + capacity.value + " 枚 · 共 " + count.value*capacity.value + " 枚";
-    $("#trayCaption").textContent = part.value === "loaded" ? "分色示意 · 筹码不随盒子导出" : part.value === "lid" ? "顶面朝下免支撑 · 含 0.35 mm 防粘口导角" : "双端取筹口 · 正面凹刻面值";
     $("#saveTray").disabled = true;
-    const values = Array.from(labels.children, x => x.value.trim());
-    if (values.some(x => !/^\d{1,4}$/.test(x))) {
-      stats.textContent = "每格请输入 1 至 4 位数字。"; return;
+
+    if (mode === "clicker") {
+      $("#trayTotal").textContent = "MX 机械轴按按乐 · 试验功能";
+      $("#trayCaption").textContent = part.value === "loaded" ? "装好示意 · 需自备 1 颗标准 MX 机械轴" : "免支撑平放打印 · 14.2×14.2 mm 轴孔";
+      kit.textContent = "下载整套 · 底座和轴帽 ZIP";
+      download.textContent = part.value === "cap" ? "仅下载 MX 轴帽 3MF" : "仅下载按键底座 3MF";
+      stats.textContent = "正在生成按按乐外壳…";
+    } else if (mode === "stand") {
+      const slots = +(standSlotsSel?.value || 1);
+      $("#trayTotal").textContent = slots >= 3 ? "3 枚阶梯收藏展架" : "单枚独享展示架";
+      $("#trayCaption").textContent = part.value === "loaded" ? "14° 仰角陈列示意 · 筹码不随展架导出" : "14° 仰角一体免支撑打印";
+      download.textContent = "下载展示架 .3MF";
+      stats.textContent = "正在生成展示架…";
+    } else {
+      $("#trayTotal").textContent = count.value + " 排 × " + capacity.value + " 枚 · 共 " + count.value*capacity.value + " 枚";
+      $("#trayCaption").textContent = part.value === "loaded" ? "分色示意 · 筹码不随盒子导出" : part.value === "lid" ? "顶面朝下免支撑 · 含 0.35 mm 防粘口导角" : "双端取筹口 · 正面凹刻面值";
+      kit.textContent = "下载整套 · 底座和上盖 ZIP";
+      download.textContent = part.value === "lid" ? "仅下载上盖" : "仅下载底座";
+      const values = Array.from(labels.children, x => x.value.trim());
+      if (values.some(x => !/^\d{1,4}$/.test(x))) {
+        stats.textContent = "每格请输入 1 至 4 位数字。"; return;
+      }
+      state.tray = { labels: values, capacity: +capacity.value, stack: stack.value, fit: fitSel.value, color: colorSel.value };
+      pushHistory();
+      stats.textContent = "正在生成收纳盒…";
     }
-    download.textContent = part.value === "lid" ? "仅下载上盖" : "仅下载底座";
-    state.tray = { labels: values, capacity: +capacity.value, stack: stack.value, fit: fitSel.value, color: colorSel.value };
-    pushHistory();
-    stats.textContent = "正在生成收纳盒…";
+
     timer = setTimeout(async () => {
       try {
         const payload = body();
-        payload.tray.preview = part.value === "loaded";
+        if (mode === "tray") payload.tray.preview = part.value === "loaded";
         const buf = await apiPostBinary("generate-tray", payload);
         if (request !== seq || !dialog.open) return;
         const n = new DataView(buf).getUint32(0, true);
         const { stats: st, parts } = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n)));
         const [w, d, h] = st.bbox_mm;
         viewer.clearMeshes();
-        const start = 4 + n;
-        viewer.setMesh("tray", buf.slice(start, start + parts[0].byteLength), { color: hexToRgb01(parts[0].color) });
-        if (st.xs) {
-          const offset = start + parts[0].byteLength;
+        let offset = 4 + n;
+        if (mode === "tray" && st.xs) {
+          viewer.setMesh("tray", buf.slice(offset, offset + parts[0].byteLength), { color: hexToRgb01(parts[0].color) });
+          offset += parts[0].byteLength;
           const sample = buf.slice(offset, offset + parts[1].byteLength);
-          viewer.setMesh("badges", buf.slice(offset + parts[1].byteLength), { color: hexToRgb01(parts[2].color) });
+          offset += parts[1].byteLength;
+          viewer.setMesh("badges", buf.slice(offset, offset + parts[2].byteLength), { color: hexToRgb01(parts[2].color) });
           const colors = ["#4378B8","#C54447","#36A27B","#353B48","#9372C2","#D69539"];
           st.xs.forEach((x, i) => {
             const row = new ArrayBuffer(4 + (sample.byteLength-4)*state.tray.capacity);
@@ -3775,37 +4607,57 @@ function bindTray() {
             }
             viewer.setMesh("row"+i, row, {color:hexToRgb01(colors[i])});
           });
+        } else {
+          for (const p of parts) {
+            viewer.setMesh(p.name, buf.slice(offset, offset + p.byteLength), { color: hexToRgb01(p.color) });
+            offset += p.byteLength;
+          }
         }
-        const shownHeight = st.xs ? st.closed_height : h;
-        const aspect = canvas.clientWidth / canvas.clientHeight;
-        const distance = Math.max((w + .3*d)*1.45/aspect, (d + shownHeight + .25*w)*1.35);
-        viewer.animateCameraTo(.26, .60, distance, [0, 0, shownHeight/2], 0);
-        stack.placeholder = "自动 · " + (st.chip_mm[1]*state.tray.capacity).toFixed(1) + " mm";
-        stats.textContent = (st.lug ? "挂耳朝上 · " : "") + "槽长 " + st.span + " mm（含 1.2 mm 余量）\n" +
-          (part.value === "lid" ? "上盖 " : "底座 ") + st.bbox_mm.join(" × ") + " mm\n" +
-          "合盖高 " + st.closed_height + " mm · 盖口单边间隙 " + (st.clearance_mm ?? 0.25) + " mm";
+        const shownHeight = st.xs ? st.closed_height : (mode === "stand" && part.value === "loaded" ? h + st.chip_mm[0] * 0.92 : h);
+        const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+        const distance = Math.max((w + .35*d)*1.55/aspect, (d + shownHeight + .35*w)*1.45);
+        viewer.animateCameraTo(.42, .48, distance, [0, 0, shownHeight * 0.48], 0);
+        if (mode === "clicker") {
+          stats.textContent = `适配 Ø${st.chip_mm[0]} mm 筹码 · 轴孔 ${st.mx_cutout_mm} mm\n尺寸 ${st.bbox_mm.join(" × ")} mm · 十字轴松紧 ${st.fit}\n试验功能：建议先单打确认机械轴手感，筹码背面点胶贴合轴帽。`;
+        } else if (mode === "stand") {
+          stats.textContent = `适配 Ø${st.chip_mm[0]} × ${st.chip_mm[1]} mm 筹码\n卡槽宽 ${st.slot_width_mm} mm · 展架 ${st.bbox_mm.join(" × ")} mm\n14° 仰角一体打印，无需任何支撑。`;
+        } else {
+          stack.placeholder = "自动 · " + (st.chip_mm[1]*state.tray.capacity).toFixed(1) + " mm";
+          stats.textContent = (st.lug ? "挂耳朝上 · " : "") + "槽长 " + st.span + " mm（含 1.2 mm 余量）\n" +
+            (part.value === "lid" ? "上盖 " : "底座 ") + st.bbox_mm.join(" × ") + " mm\n" +
+            "合盖高 " + st.closed_height + " mm · 盖口单边间隙 " + (st.clearance_mm ?? 0.25) + " mm";
+        }
         kit.disabled = download.disabled = fitRingBtn.disabled = false;
         $("#saveTray").disabled = false;
-      } catch (err) { if (request === seq) stats.textContent = friendlyError(err, "收纳盒生成失败"); }
-    }, 160);
+      } catch (err) { if (request === seq) stats.textContent = friendlyError(err, "配件生成失败"); }
+    }, 140);
   }
+
+  $$("#accessoryModeTabs .acc-tab").forEach((b) => {
+    b.onclick = () => {
+      state.accessoryMode = b.dataset.amode;
+      syncAccessoryModeUI();
+      refresh();
+    };
+  });
+
   $("#openTray").onclick = () => {
     const maxRows = Math.floor(217 / (frameWidth(state.spec) + 3.2));
     for (const option of count.options) option.disabled = +option.value > maxRows;
     count.value = Math.min(maxRows, state.tray.labels.length);
-    part.options[1].text = state.spec.outline && state.spec.outline !== "circle" ? "平底分格座" : "弧槽底座";
     capacity.value = state.tray.capacity;
     stack.value = state.tray.stack || "";
     fitSel.value = state.tray.fit || "standard";
     populateTrayColors();
-    part.value = "loaded";
     drawFields();
+    syncAccessoryModeUI();
     dialog.showModal();
     viewer ??= createStudioViewer(canvas);
     refresh();
   };
   count.onchange = () => { drawFields(); refresh(); };
   labels.oninput = stack.oninput = part.onchange = fitSel.onchange = colorSel.onchange = refresh;
+  if (standSlotsSel) standSlotsSel.onchange = refresh;
   capacity.onchange = () => { stack.value = ""; refresh(); };
   dialog.onclose = () => { clearTimeout(timer); seq++; };
   $("#saveTray").onclick = () => { dialog.close(); $("#saveProject").click(); };
@@ -3816,7 +4668,7 @@ function bindTray() {
       const payload = body();
       payload.tray.set = e.currentTarget === kit;
       payload.tray.test_ring = e.currentTarget === fitRingBtn;
-      const defName = payload.tray.set ? "chip_box.zip" : payload.tray.test_ring ? "fit_test_ring.3mf" : "tray.3mf";
+      const defName = payload.tray.set ? "chip_accessory.zip" : payload.tray.test_ring ? "fit_test_ring.3mf" : "accessory.3mf";
       const file = await apiDownload("export/tray-3mf", { ...payload, thumbnail_png_b64: captureTrayThumbB64(), recipe_json: designRecipe() }, defName);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(file.blob); a.download = file.filename; a.click();
@@ -3846,6 +4698,20 @@ async function init() {
   bindEvents();
   bind2DInteractions();
   ensureViewer3D();
+
+  // Check for incoming shared design link (#r=...) first!
+  if (location.hash.startsWith("#r=")) {
+    try {
+      await applySharedHash(location.hash.slice(3));
+      const snap = JSON.stringify(designRecipe());
+      state.history = [snap]; state.histIdx = 0;
+      syncUndoBtns(); syncAllUI(); gotoStep(1); set3DCam("iso"); scheduleRegenerate(40);
+      toast("已加载分享的同款筹码设计，可直接修改或打印！", 3200);
+      return;
+    } catch {
+      toast("分享链接无效或已截断，已加载默认款式", 2800);
+    }
+  }
 
   // Restore autosave if present, otherwise load Classic 6-Segment template
   let saved = localStorage.getItem(AUTOSAVE_KEY);

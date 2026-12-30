@@ -188,7 +188,7 @@ def default_chip_spec() -> Dict[str, Any]:
         "hole_diameter_mm": 3.6,
         "craft_mode": "flush",
         "relief_height_mm": 0.2,
-        "cavity_mode": "none",  # "none" | "nfc" | "magnet" | "coin"
+        "cavity_mode": "none",  # "none" | "nfc" | "magnet" | "coin" | "washer" | "custom"
         "nfc_slot": False,
         "nfc_diameter_mm": 25.4,
         "nfc_height_mm": 0.8,
@@ -196,6 +196,10 @@ def default_chip_spec() -> Dict[str, Any]:
         "magnet_height_mm": 1.2,
         "coin_diameter_mm": 25.4,
         "coin_height_mm": 1.9,
+        "washer_diameter_mm": 24.4,
+        "washer_height_mm": 2.0,
+        "custom_diameter_mm": 22.0,
+        "custom_height_mm": 2.0,
         "chamfer_mm": 0.4,
         "edge_profile": "chamfer",  # "chamfer" (平倒角) | "round" (R0.6 真圆角边)
         "inner_groove_mm": 0.0,     # 0.0 (无槽) | 0.50 (正反面 45° 自支撑 V 型内环凹槽)

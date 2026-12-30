@@ -325,7 +325,10 @@ def _check_single_face(
     # 5. QR code dedicated checks
     if meta and meta.get("kind") == "qr":
         mod_mm = float(meta.get("module_mm", 0.0))
-        qr_slot = int(meta.get("slot", 1))
+        raw_slot = meta.get("slot")
+        if raw_slot is None and layers:
+            raw_slot = layers[0].get("slot", 1)
+        qr_slot = int(raw_slot if raw_slot is not None else 1)
         qr_col = palette[min(max(0, qr_slot), len(palette) - 1)]
         contrast = _wcag_contrast(qr_col, base_color)
         if mod_mm < 0.55:

@@ -106,30 +106,48 @@ precision mediump float;
 in vec2 vUv;
 uniform int uMode; // 0 = felt tabletop, 1 = neutral slate
 out vec4 fragColor;
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
 void main() {
   vec2 d = (vUv - vec2(0.5, 0.54)) * vec2(1.15, 1.35);
   float r = clamp(length(d), 0.0, 1.0);
-  vec3 cCenter = (uMode == 0) ? vec3(0.095, 0.305, 0.245) : vec3(0.220, 0.235, 0.255);
-  vec3 cEdge   = (uMode == 0) ? vec3(0.032, 0.115, 0.095) : vec3(0.105, 0.115, 0.130);
-  fragColor = vec4(mix(cCenter, cEdge, smoothstep(0.0, 1.0, r)), 1.0);
+  vec3 cCenter = (uMode == 0) ? vec3(0.098, 0.312, 0.248) : vec3(0.220, 0.235, 0.255);
+  vec3 cEdge   = (uMode == 0) ? vec3(0.028, 0.105, 0.086) : vec3(0.105, 0.115, 0.130);
+  vec3 col = mix(cCenter, cEdge, smoothstep(0.0, 1.0, r));
+  if (uMode == 0) {
+    float grain = (hash21(floor(vUv * 520.0)) - 0.5) * 0.014;
+    col += grain * (1.0 - r * 0.45);
+  }
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }`;
 
-  // 2. Main 3D mesh shader with Z-clip cutaway & PLA matte/silk finish + bottom inspection bounce
+  // 2. Main 3D mesh shader with Z-clip cutaway, stack offset/rot, PLA matte/silk & bottom PEI/smooth finish
   const VS_SRC = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNorm;
 uniform mat4 uMVP;
+uniform vec3 uOffset;
+uniform float uRotZ;
 out vec3 vNorm;
 out vec3 vPos;
+out vec3 vLocalPos;
 void main() {
-  vNorm = aNorm;
-  vPos = aPos;
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  float c = cos(uRotZ), s = sin(uRotZ);
+  vec3 p = vec3(aPos.x * c - aPos.y * s, aPos.x * s + aPos.y * c, aPos.z) + uOffset;
+  vec3 n = vec3(aNorm.x * c - aNorm.y * s, aNorm.x * s + aNorm.y * c, aNorm.z);
+  vNorm = n;
+  vPos = p;
+  vLocalPos = aPos;
+  gl_Position = uMVP * vec4(p, 1.0);
 }`;
   const FS_SRC = `#version 300 es
 precision highp float;
 in vec3 vNorm;
 in vec3 vPos;
+in vec3 vLocalPos;
 uniform vec3 uColor;
 uniform float uAlpha;
 uniform vec3 uEyePos;
@@ -139,7 +157,25 @@ uniform float uRimStrength;
 uniform float uClipZ;
 uniform float uPartCode;
 uniform float uSilkBoost;
+uniform float uBackPlateMode; // 0 = textured PEI, 1 = smooth plate
 out vec4 fragColor;
+
+float hash2(vec2 p) {
+  p = fract(p * vec2(234.34, 435.345));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x),
+    mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
 void main() {
   if (vPos.z > uClipZ) discard;
   if (uPartCode > 0.0) { fragColor = vec4(uPartCode, 0.0, 1.0, 1.0); return; }
@@ -147,31 +183,70 @@ void main() {
   vec3 v = normalize(uEyePos - vPos);
   if (!gl_FrontFacing) n = -n;
 
+  // Detect bottom bed-contact face (Z ~ 0, facing downward)
+  float isBottomFace = smoothstep(-0.72, -0.94, n.z) * smoothstep(0.18, 0.03, vLocalPos.z);
+  float peiMask = isBottomFace * (1.0 - uBackPlateMode);
+  float smoothBotMask = isBottomFace * uBackPlateMode;
+
+  // Subtle tactile micro-grain for matte PLA & pebble normal perturbation for Textured PEI bottom
+  float fineGrain = vnoise(vLocalPos.xy * 11.5);
+  float peiPebbleX = vnoise(vLocalPos.xy * 18.0 + vec2(1.7, 0.0)) - 0.5;
+  float peiPebbleY = vnoise(vLocalPos.xy * 18.0 + vec2(0.0, 3.1)) - 0.5;
+  if (peiMask > 0.01) {
+    n = normalize(n + vec3(peiPebbleX, peiPebbleY, 0.0) * (0.28 * peiMask));
+  } else if (uSilkBoost < 0.5 && smoothBotMask < 0.5) {
+    float gX = vnoise(vLocalPos.xy * 9.0 + vec2(0.4, 0.0)) - 0.5;
+    float gY = vnoise(vLocalPos.xy * 9.0 + vec2(0.0, 0.4)) - 0.5;
+    n = normalize(n + vec3(gX, gY, 0.0) * 0.035);
+  }
+
   float underMode = smoothstep(0.5, -1.5, uEyePos.z);
   float hemi = n.z * 0.5 + 0.5;
-  vec3 ambientTop = mix(vec3(0.20, 0.20, 0.20), vec3(0.36, 0.36, 0.38), hemi);
-  vec3 ambientBot = mix(vec3(0.34, 0.34, 0.36), vec3(0.22, 0.22, 0.24), hemi);
+  vec3 ambientTop = mix(vec3(0.20, 0.20, 0.21), vec3(0.37, 0.37, 0.39), hemi);
+  vec3 ambientBot = mix(vec3(0.35, 0.35, 0.37), vec3(0.22, 0.22, 0.24), hemi);
   vec3 ambient = mix(ambientTop, ambientBot, underMode);
 
   float keySignZ = mix(1.0, -1.0, underMode);
   vec3 lKey = normalize(vec3(0.55, 0.68, 0.88 * keySignZ));
   float diffKey = max(dot(n, lKey), 0.0);
   vec3 hKey = normalize(lKey + v);
-  float specKey = pow(max(dot(n, hKey), 0.0), uShininess) * (uSpecStrength + uSilkBoost * 0.28);
+  float effShine = mix(uShininess, uShininess * 2.4, smoothBotMask);
+  float effSpec = mix(uSpecStrength, uSpecStrength * 1.65, smoothBotMask);
+  float specKey = pow(max(dot(n, hKey), 0.0), effShine) * (effSpec + uSilkBoost * 0.24);
+
+  // Anisotropic circumferential sheen for Silk PLA
+  float anisoSpec = 0.0;
+  if (uSilkBoost > 0.01) {
+    vec2 radial = vLocalPos.xy;
+    float rl = length(radial);
+    vec3 tang = rl > 0.05 ? normalize(vec3(-radial.y / rl, radial.x / rl, 0.0)) : vec3(1.0, 0.0, 0.0);
+    float tdoth = dot(tang, hKey);
+    float sinTH = sqrt(max(0.0, 1.0 - tdoth * tdoth));
+    anisoSpec = pow(sinTH, 22.0) * (0.28 * uSilkBoost) * max(dot(n, lKey), 0.12);
+  }
+
+  // Subtle PEI micro-sparkle when inspecting textured bottom
+  float peiSparkle = 0.0;
+  if (peiMask > 0.01) {
+    float spk = hash2(floor(vLocalPos.xy * 15.0));
+    peiSparkle = smoothstep(0.92, 0.995, spk) * pow(max(dot(n, hKey), 0.0), 10.0) * 0.22 * peiMask;
+  }
+
   vec3 keyCol = vec3(1.00, 0.98, 0.94);
 
   vec3 lFill = normalize(vec3(-0.78, 0.36, 0.34 * keySignZ));
   float diffFill = max(dot(n, lFill), 0.0);
-  vec3 fillCol = vec3(0.84, 0.88, 0.90);
+  vec3 fillCol = vec3(0.84, 0.88, 0.91);
 
   vec3 lRim = normalize(vec3(-0.42, -0.82, 0.58 * keySignZ));
   float diffRim = max(dot(n, lRim), 0.0);
-  float fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-  vec3 rimCol = vec3(0.88, 0.85, 0.78);
+  float fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.2);
+  vec3 rimCol = vec3(0.92, 0.88, 0.80);
 
-  vec3 diffuse = ambient + keyCol * (diffKey * 0.72) + fillCol * (diffFill * 0.28) + rimCol * (diffRim * 0.22);
-  vec3 specTint = mix(keyCol, mix(uColor, vec3(1.0), 0.45), uSilkBoost);
-  vec3 spec = specTint * specKey + rimCol * (fresnel * (uRimStrength + uSilkBoost * 0.16));
+  float matteMod = 1.0 + (fineGrain - 0.5) * (0.045 * (1.0 - uSilkBoost) * (1.0 - smoothBotMask));
+  vec3 diffuse = (ambient + keyCol * (diffKey * 0.72) + fillCol * (diffFill * 0.28) + rimCol * (diffRim * 0.22)) * matteMod;
+  vec3 specTint = mix(keyCol, mix(uColor, vec3(1.0), 0.42), uSilkBoost);
+  vec3 spec = specTint * (specKey + anisoSpec) + keyCol * peiSparkle + rimCol * (fresnel * (uRimStrength + uSilkBoost * 0.16 + smoothBotMask * 0.10));
   vec3 col = uColor * diffuse + spec;
   col = col / (vec3(1.0) + col * 0.16) * 1.14;
   fragColor = vec4(clamp(col, 0.0, 1.0), uAlpha);
@@ -248,6 +323,8 @@ void main() { fragColor = uColor; }`;
   const bgModeLoc = gl.getUniformLocation(progBg, "uMode");
   const meshLocs = {
     uMVP: gl.getUniformLocation(progMesh, "uMVP"),
+    uOffset: gl.getUniformLocation(progMesh, "uOffset"),
+    uRotZ: gl.getUniformLocation(progMesh, "uRotZ"),
     uColor: gl.getUniformLocation(progMesh, "uColor"),
     uAlpha: gl.getUniformLocation(progMesh, "uAlpha"),
     uEyePos: gl.getUniformLocation(progMesh, "uEyePos"),
@@ -257,6 +334,7 @@ void main() { fragColor = uColor; }`;
     uPartCode: gl.getUniformLocation(progMesh, "uPartCode"),
     uClipZ: gl.getUniformLocation(progMesh, "uClipZ"),
     uSilkBoost: gl.getUniformLocation(progMesh, "uSilkBoost"),
+    uBackPlateMode: gl.getUniformLocation(progMesh, "uBackPlateMode"),
   };
   const bedLocs = { uMVP: gl.getUniformLocation(progBed, "uMVP"), uTex: gl.getUniformLocation(progBed, "uTex") };
   const shdLocs = { uMVP: gl.getUniformLocation(progShd, "uMVP"), uAlphaScale: gl.getUniformLocation(progShd, "uAlphaScale") };
@@ -373,11 +451,54 @@ void main() { fragColor = uColor; }`;
   let bgMode = 0; // 0 = felt tabletop, 1 = slate plate studio
   let clipZ = 999.0;
   let finishStyle = "matte";
+  let backPlateType = "textured_pei";
+  let stackCount = 1;
+  let stackPitchMm = 3.0;
   let autoSpin = false;
   let hovering = false;
   let dragging = false;
   let spinRaf = null;
   let meshes = [];
+
+  // Deterministic organic tabletop micro-stagger for an 8-chip stack (top chip stays crisp & upright)
+  const STACK_JITTER = [
+    [0.00, 0.00, 0.00],
+    [0.42, -0.28, 0.14],
+    [-0.34, 0.36, -0.18],
+    [0.24, 0.45, 0.09],
+    [-0.48, -0.16, -0.12],
+    [0.36, -0.32, 0.16],
+    [-0.18, 0.24, -0.07],
+    [0.06, -0.04, 0.00],
+  ];
+
+  function animateCoinFlip(targetBack, targetDist, targetCenter, durationMs = 440) {
+    cancelAnim();
+    const sYaw = camYaw, sPitch = camPitch, sDist = camDist, sCenter = [...camTarget];
+    const targetYaw = targetBack ? Math.PI : 0;
+    const targetPitch = targetBack ? -1.03 : 1.03;
+    let dYaw = (targetYaw - sYaw) % (Math.PI * 2);
+    if (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const t0 = performance.now();
+    function step(now) {
+      const u = Math.min(1, (now - t0) / Math.max(1, durationMs));
+      const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+      const arc = Math.sin(Math.PI * u);
+      camYaw = sYaw + dYaw * e + arc * 0.28;
+      camPitch = Math.max(-1.56, Math.min(1.56, sPitch + (targetPitch - sPitch) * e));
+      camDist = sDist + (targetDist - sDist) * e + arc * (targetDist * 0.14);
+      camTarget = [
+        sCenter[0] + (targetCenter[0] - sCenter[0]) * e,
+        sCenter[1] + (targetCenter[1] - sCenter[1]) * e,
+        sCenter[2] + (targetCenter[2] - sCenter[2]) * e + arc * 2.2,
+      ];
+      render();
+      if (u < 1) camAnimRaf = requestAnimationFrame(step);
+      else camAnimRaf = null;
+    }
+    camAnimRaf = requestAnimationFrame(step);
+  }
 
   function cancelAnim() { if (camAnimRaf !== null) { cancelAnimationFrame(camAnimRaf); camAnimRaf = null; } }
 
@@ -496,9 +617,12 @@ void main() { fragColor = uColor; }`;
       if (fromAbove) {
         gl.useProgram(progMesh);
         gl.uniformMatrix4fv(meshLocs.uMVP, false, mvp);
+        gl.uniform3f(meshLocs.uOffset, 0, 0, 0);
+        gl.uniform1f(meshLocs.uRotZ, 0);
         gl.uniform3fv(meshLocs.uEyePos, eye);
         gl.uniform1f(meshLocs.uClipZ, 999.0);
         gl.uniform1f(meshLocs.uSilkBoost, 0.0);
+        gl.uniform1f(meshLocs.uBackPlateMode, 1.0);
         gl.uniform3f(meshLocs.uColor, 0.14, 0.16, 0.18);
         gl.uniform1f(meshLocs.uAlpha, 1.0);
         gl.uniform1f(meshLocs.uSpecStrength, 0.18);
@@ -546,6 +670,7 @@ void main() { fragColor = uColor; }`;
     gl.uniform3fv(meshLocs.uEyePos, eye);
     gl.uniform1f(meshLocs.uClipZ, clipZ);
     gl.uniform1f(meshLocs.uSilkBoost, finishStyle === "silk" ? 1.0 : 0.0);
+    gl.uniform1f(meshLocs.uBackPlateMode, backPlateType === "smooth_plate" ? 1.0 : 0.0);
 
     // Backface culling eliminates 100% of internal coplanar radial seam Z-fighting on watertight chips!
     const useCull = clipZ >= 900.0;
@@ -556,30 +681,38 @@ void main() { fragColor = uColor; }`;
       gl.disable(gl.CULL_FACE);
     }
 
-    for (const m of meshes) {
-      if (!m.count || !m.visible) continue;
-      const mat = m.material;
-      gl.uniform3fv(meshLocs.uColor, m.color);
-      gl.uniform1f(meshLocs.uAlpha, mat.alpha);
-      gl.uniform1f(meshLocs.uSpecStrength, finishStyle === "silk" ? 0.42 : mat.spec);
-      gl.uniform1f(meshLocs.uShininess, finishStyle === "silk" ? 56.0 : mat.shine);
-      gl.uniform1f(meshLocs.uRimStrength, mat.rim);
-      gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
-      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-      if ((!highlight && !picking) || !m.runs) {
-        gl.drawArrays(gl.TRIANGLES, 0, m.count);
-        continue;
+    const instances = (!picking && !highlight && !showBedGrid && stackCount > 1) ? stackCount : 1;
+    for (let inst = 0; inst < instances; inst++) {
+      const jit = instances > 1 ? STACK_JITTER[inst % STACK_JITTER.length] : [0, 0, 0];
+      gl.uniform3f(meshLocs.uOffset, jit[0], jit[1], inst * stackPitchMm);
+      gl.uniform1f(meshLocs.uRotZ, jit[2]);
+      for (const m of meshes) {
+        if (!m.count || !m.visible) continue;
+        const mat = m.material;
+        gl.uniform3fv(meshLocs.uColor, m.color);
+        gl.uniform1f(meshLocs.uAlpha, mat.alpha);
+        gl.uniform1f(meshLocs.uSpecStrength, finishStyle === "silk" ? 0.42 : mat.spec);
+        gl.uniform1f(meshLocs.uShininess, finishStyle === "silk" ? 56.0 : mat.shine);
+        gl.uniform1f(meshLocs.uRimStrength, mat.rim);
+        gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+        if ((!highlight && !picking) || !m.runs) {
+          gl.drawArrays(gl.TRIANGLES, 0, m.count);
+          continue;
+        }
+        let offset = 0;
+        for (const [role, triangles] of m.runs) {
+          if (picking) gl.uniform1f(meshLocs.uPartCode, (roles.indexOf(role) + 1) * 30 / 255);
+          else gl.uniform3fv(meshLocs.uColor, role === highlight ? [1, 0.68, 0.08] : m.color.map(c => c * 0.38));
+          gl.drawArrays(gl.TRIANGLES, offset, triangles * 3);
+          offset += triangles * 3;
+        }
+        if (picking) gl.uniform1f(meshLocs.uPartCode, 0);
       }
-      let offset = 0;
-      for (const [role, triangles] of m.runs) {
-        if (picking) gl.uniform1f(meshLocs.uPartCode, (roles.indexOf(role) + 1) * 30 / 255);
-        else gl.uniform3fv(meshLocs.uColor, role === highlight ? [1, 0.68, 0.08] : m.color.map(c => c * 0.38));
-        gl.drawArrays(gl.TRIANGLES, offset, triangles * 3);
-        offset += triangles * 3;
-      }
-      if (picking) gl.uniform1f(meshLocs.uPartCode, 0);
     }
+    gl.uniform3f(meshLocs.uOffset, 0, 0, 0);
+    gl.uniform1f(meshLocs.uRotZ, 0);
     gl.disable(gl.CULL_FACE);
     if (onCameraChange) onCameraChange({ mvp, dragging, yaw: camYaw, pitch: camPitch, dist: camDist, target: [...camTarget] });
   }
@@ -641,9 +774,16 @@ void main() { fragColor = uColor; }`;
     setGridVisible: (v) => { showBedGrid = !!v; render(); },
     setClipZ: (z) => { clipZ = z === null || z === undefined ? 999.0 : Number(z); render(); },
     setFinishStyle: (s) => { finishStyle = s === "silk" ? "silk" : "matte"; render(); },
+    setBackPlateType: (p) => { backPlateType = p === "smooth_plate" ? "smooth_plate" : "textured_pei"; render(); },
+    setStackCount: (n, pitchMm = 3.0) => {
+      stackCount = Math.max(1, Math.min(8, Math.round(n || 1)));
+      stackPitchMm = Math.max(1.5, Number(pitchMm) || 3.0);
+      render();
+    },
     setAutoSpin: (v) => { autoSpin = !!v; if (autoSpin) startSpinLoop(); },
     getCamera: () => ({ yaw: camYaw, pitch: camPitch, dist: camDist, target: [...camTarget] }),
     animateCameraTo,
+    animateCoinFlip,
     render,
   };
 }

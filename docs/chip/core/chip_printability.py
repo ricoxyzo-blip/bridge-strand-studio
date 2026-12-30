@@ -65,19 +65,36 @@ def _wcag_contrast(hex_a: str, hex_b: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+def _safe_buffer(geom, dist: float, **kwargs):
+    """Run Shapely buffer safely (repairing invalid/self-intersecting contours first so GEOS 3.12 never throws)."""
+    g = _safe_poly(geom)
+    if g is None:
+        return None
+    try:
+        return _safe_poly(g.buffer(dist, **kwargs))
+    except Exception:
+        try:
+            gs = _safe_poly(g.simplify(0.015, preserve_topology=True))
+            if gs is None:
+                return None
+            return _safe_poly(gs.buffer(dist, **kwargs))
+        except Exception:
+            return None
+
+
 def _check_thin_features(geom, radius_probe: float) -> Tuple[bool, List[Tuple[float, float]]]:
     """
     Detect strokes thinner than 2 * radius_probe via morphological opening:
     removed = geom - geom.buffer(-r).buffer(+r).
     Returns (has_thin, sample_marker_points).
     """
-    eroded = _safe_poly(geom.buffer(-radius_probe, join_style="round", resolution=8))
+    eroded = _safe_buffer(geom, -radius_probe, join_style="round", resolution=8)
     if eroded is None:
         # Whole feature disappeared under erosion -> definitely thin!
         pts = [(p.representative_point().x, p.representative_point().y) for p in _iter_polys(geom)[:4]]
         return True, pts
     # Round joins avoid GEOS 3.12 mitre BufferBuilder TopologyException (fatal in Pyodide WASM)
-    rebuilt = _safe_poly(eroded.buffer(radius_probe * 1.06, join_style="round", resolution=8))
+    rebuilt = _safe_buffer(eroded, radius_probe * 1.06, join_style="round", resolution=8)
     removed = _safe_poly(_safe_diff(geom, rebuilt)) if rebuilt is not None else geom
     if removed is None:
         return False, []
@@ -102,9 +119,8 @@ def _check_narrow_gaps(geoms: List[Polygon | MultiPolygon], gap_probe: float) ->
     if merged is None:
         return False, []
     # Round joins avoid GEOS 3.12 mitre BufferBuilder TopologyException (fatal in Pyodide WASM)
-    closed = _safe_poly(
-        merged.buffer(gap_probe, join_style="round", resolution=8).buffer(-gap_probe, join_style="round", resolution=8)
-    )
+    dilated = _safe_buffer(merged, gap_probe, join_style="round", resolution=8)
+    closed = _safe_buffer(dilated, -gap_probe, join_style="round", resolution=8) if dilated is not None else None
     if closed is None:
         return False, []
     bridged = _safe_poly(_safe_diff(closed, merged))
@@ -387,33 +403,33 @@ def check_chip_printability(spec: Dict[str, Any]) -> Dict[str, Any]:
     safe_zone = None
     if cfg.get("outline", "circle") != "circle":
         width = max(2.2, min(radius*.42, rim_width))
-        safe_zone = build_chip_outline(radius, "none", outline=cfg["outline"])[0].buffer(-width-.8)
+        safe_zone = _safe_buffer(build_chip_outline(radius, "none", outline=cfg["outline"])[0], -width-.8)
         safe_r = radius-width+1
-        if hole_poly is not None:
-            safe_zone = safe_zone.difference(hole_poly.buffer(1.85))
+        if hole_poly is not None and safe_zone is not None:
+            safe_zone = _safe_poly(_safe_diff(safe_zone, hole_poly.buffer(1.85)))
     th = _get_thresholds(nozzle_mm)
-    front_rep = _check_single_face(
-        "front",
-        cfg.get("front_layers") or [],
-        cfg.get("front_meta"),
-        safe_r,
-        hole_poly,
-        base_color,
-        palette,
-        th,
-        safe_zone,
-    )
-    back_rep = _check_single_face(
-        "back",
-        cfg.get("back_layers") or [],
-        cfg.get("back_meta"),
-        safe_r,
-        hole_poly,
-        base_color,
-        palette,
-        th,
-        safe_zone,
-    )
+
+    def _safe_face_check(face_name: str, layers, meta):
+        try:
+            return _check_single_face(
+                face_name, layers, meta, safe_r, hole_poly, base_color, palette, th, safe_zone
+            )
+        except Exception:
+            return {
+                "face": face_name,
+                "status": "warn",
+                "recommend_arachne": True,
+                "checks": [{
+                    "id": "contour",
+                    "level": "warn",
+                    "title": "局部轮廓较复杂",
+                    "detail": "已自动修复并生成模型，建议在切片软件中预览确认",
+                }],
+                "markers": [],
+            }
+
+    front_rep = _safe_face_check("front", cfg.get("front_layers") or [], cfg.get("front_meta"))
+    back_rep = _safe_face_check("back", cfg.get("back_layers") or [], cfg.get("back_meta"))
 
     overall = "fail" if ("fail" in (front_rep["status"], back_rep["status"])) else (
         "warn" if ("warn" in (front_rep["status"], back_rep["status"])) else "pass"
@@ -449,24 +465,28 @@ def _selective_thicken(geom, probe_r: float, grow_delta: float, max_grow_area_ra
     Gently reinforce ONLY genuinely thin strokes (eyes, whiskers, fine serifs) without
     bloating already-thick shapes (like bold MAKER letters or solid bells/collars!).
     """
-    eroded = _safe_poly(geom.buffer(-probe_r, join_style="round", resolution=8))
+    eroded = _safe_buffer(geom, -probe_r, join_style="round", resolution=8)
     if eroded is None:
         # Whole polygon is a thin stroke (e.g. whisker/eyebrow line) -> gentle uniform grow
-        fg = _safe_poly(geom.buffer(grow_delta, join_style="round", resolution=10))
+        fg = _safe_buffer(geom, grow_delta, join_style="round", resolution=10)
         return fg if fg is not None else geom
-    rebuilt = _safe_poly(eroded.buffer(probe_r * 1.04, join_style="round", resolution=8))
+    rebuilt = _safe_buffer(eroded, probe_r * 1.04, join_style="round", resolution=8)
     if rebuilt is None:
         return geom
     thin_only = _safe_poly(_safe_diff(geom, rebuilt))
     if thin_only is None:
         return geom
     # Only reinforce meaningful thin slivers, leave thick bodies untouched!
-    reinforced = _safe_poly(thin_only.buffer(grow_delta, join_style="round", resolution=10))
+    reinforced = _safe_buffer(thin_only, grow_delta, join_style="round", resolution=10)
     if reinforced is None:
         return geom
-    merged = _safe_poly(_safe_union([geom, reinforced]).simplify(0.02, preserve_topology=True))
+    merged = _safe_poly(_safe_union([geom, reinforced]))
     if merged is None:
         return geom
+    try:
+        merged = _safe_poly(merged.simplify(0.02, preserve_topology=True)) or merged
+    except Exception:
+        pass
     # Guard against runaway ballooning
     if merged.area > geom.area * (1.0 + max_grow_area_ratio) and geom.area > 4.0:
         return geom

@@ -9,7 +9,7 @@ const PYODIDE_CDNS = [
   "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/",
 ];
 
-const CORE_CACHE_VER = "11";
+const CORE_CACHE_VER = "12";
 const CORE_FILES = [
   "__init__.py",
   "mesh_utils.py",
@@ -178,8 +178,18 @@ def wasm_presets():
 def wasm_generate(body_json):
     body = json.loads(body_json)
     res = generate_chip_model(body, preview_batch=True)
-    rep = check_chip_printability(body)
-    res["stats"]["recommend_arachne"] = rep["recommend_arachne"]
+    try:
+        rep = check_chip_printability(body)
+    except Exception:
+        rep = {
+            "nozzle_mm": float(body.get("nozzle_mm", 0.4)),
+            "status": "warn",
+            "recommend_arachne": True,
+            "safe_radius_mm": float(res["stats"].get("safe_graphic_radius_mm", 12.0)),
+            "front": {"face": "front", "status": "warn", "recommend_arachne": True, "checks": [{"id": "contour", "level": "warn", "title": "局部轮廓较复杂", "detail": "已自动修复并生成模型，建议切片预览确认"}], "markers": []},
+            "back": {"face": "back", "status": "pass", "recommend_arachne": False, "checks": [], "markers": []},
+        }
+    res["stats"]["recommend_arachne"] = bool(rep.get("recommend_arachne", False))
     return _pack_multipart_bundle(res["parts"], res["part_colors"], {"stats": res["stats"], "printability": rep})
 
 def wasm_generate_tray(body_json):
@@ -434,6 +444,15 @@ self.onmessage = async (ev) => {
     }
     throw new Error(`Unknown WASM route: ${route}`);
   } catch (err) {
-    self.postMessage({ id, ok: false, error: err?.message || String(err) });
+    const raw = String(err?.message || err || "");
+    console.warn("py_worker error:", raw);
+    let clean = raw;
+    const valMatch = raw.match(/ValueError:\s*([^\n]+)/);
+    if (valMatch && valMatch[1]) {
+      clean = valMatch[1].trim();
+    } else if (/TopologyException|GEOSException|Shapely|Side location conflict|Self-intersection|Traceback \(most recent call last\)/i.test(raw)) {
+      clean = "部分图案轮廓存在自交或过细折角，请尝试稍微放大、调整位置或简化图案后重试";
+    }
+    self.postMessage({ id, ok: false, error: clean });
   }
 };

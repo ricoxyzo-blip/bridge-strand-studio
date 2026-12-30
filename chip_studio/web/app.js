@@ -16,7 +16,7 @@ import {
   apiPostJson,
   apiPostBinary,
   apiDownload,
-} from "./backend_client.js?v=8";
+} from "./backend_client.js?v=9";
 import {
   loadImageToCanvas,
   vectorizeImageData,
@@ -26,7 +26,7 @@ import {
   rgbToHex,
 } from "./vectorizer.js?v=4";
 
-import { editions } from "./editions.js";
+import { editions } from "./editions.js?v=2";
 const ALL_ICONS = [...BUILTIN_ICONS, ...EXTRA_ICONS];
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -173,6 +173,16 @@ const state = {
 };
 
 let toastTimer = null;
+function friendlyError(err, fallback = "操作未完成，请重试") {
+  const raw = String(err?.message || err || "").trim();
+  if (!raw) return fallback;
+  const valMatch = raw.match(/ValueError:\s*([^\n]+)/);
+  if (valMatch && valMatch[1]) return valMatch[1].trim();
+  if (/Traceback|GEOSException|TopologyException|Shapely|PythonError|Side location conflict|Self-intersection/i.test(raw)) {
+    return "部分图案轮廓存在自交或过细折角，请稍微放大或简化图案后重试";
+  }
+  return raw.split("\n")[0].slice(0, 80);
+}
 function toast(msg, ms = 2400) {
   const el = $("#toastBox");
   el.textContent = msg;
@@ -1725,7 +1735,7 @@ async function regenerateModel(switching = false) {
     draw2D();
     uploadMeshesTo3D(meshes, meta.stats?.chip_centers || null);
   } catch (err) {
-    toast(err.message || "服务未连接，请检查启动脚本");
+    toast(friendlyError(err, "模型生成遇到异常，请调整图案后重试"), 3600);
   } finally {
     if (seq === state.genSeq) {
       $("#pipSpinner").classList.add("hidden");
@@ -2821,7 +2831,7 @@ async function previewMixedPlate(switching = false) {
     const n = meta.stats.plate_count;
     set3DCam("iso");
     toast(`当前盘共 ${n} 枚`);
-  } catch (err) { toast(err.message || "整盘预览失败"); }
+  } catch (err) { toast(friendlyError(err, "整盘预览失败"), 3200); }
   finally { if (seq === state.genSeq) $("#pipSpinner").classList.add("hidden"); }
 }
 
@@ -2883,7 +2893,7 @@ async function download3MF() {
     $("#doneWarning").textContent = $("#exportWarnings").textContent;
     $("#doneColorsRow").innerHTML = state.spec.palette.map((c) => `<span class="vec-swatch-chip"><i style="background:${c}"></i><span>${swatchName(c)}</span></span>`).join("");
     $("#doneModal").classList.remove("hidden");
-  } catch (err) { toast(err.message); }
+  } catch (err) { toast(friendlyError(err, "导出失败，请重试"), 3200); }
 }
 
 async function downloadSTL() {
@@ -3179,7 +3189,7 @@ function bindEvents() {
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = filename; a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),1500);
-    } catch (err) { toast(err.message); }
+    } catch (err) { toast(friendlyError(err, "打包失败，请重试"), 3200); }
     finally { btn.disabled = arranging; btn.textContent = "下载全部盘和清单 · ZIP"; }
   };
   $("#btnClearPlateQueue").onclick = () => { state.plateQueue = []; state.mixedPlate = false; state.showBedIn3D = state.spec.plate_count > 1; set3DCam("iso"); pushHistory(); scheduleRegenerate(0); renderStep4UI(); toast("已清空混排"); };
@@ -3195,7 +3205,7 @@ function bindEvents() {
       const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = plateFilename(filename); a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1500);
       toast("已导出混排 .3MF");
-    } catch (err) { toast(err.message); }
+    } catch (err) { toast(friendlyError(err, "导出混排失败，请重试"), 3200); }
   };
   $("#btnOptimizeAll").onclick = async () => {
     try {
@@ -3214,7 +3224,7 @@ function bindEvents() {
       if (!edits.length) return toast("已保留原图，建议手动放大图案再检查。");
       for (const [it, layers] of edits) it.layersRaw = layers;
       pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40); toast("已处理细节，请复查轮廓和内孔。");
-    } catch (err) { toast(err.message || "处理失败，已保留原图"); }
+    } catch (err) { toast(friendlyError(err, "处理失败，已保留原图"), 3200); }
   };
   $("#btnDownload3MF").onclick = download3MF;
   $("#btnDownloadSTL").onclick = downloadSTL;

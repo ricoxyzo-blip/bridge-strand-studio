@@ -366,6 +366,41 @@ def main():
                 model = ET.fromstring(part.read("3D/3dmodel.model"))
                 assert len(model.findall(".//{*}mesh")) == 1
 
+    # 5) Regression: Pyodide Shapely 2.0.7 fallback (exact Earcut) & self-intersecting contours
+    print("5) Testing Pyodide Earcut fallback (no CDT) & self-intersecting contour repair...")
+    import core.chip_generator as _cg
+    orig_cdt = getattr(_cg.shapely, "constrained_delaunay_triangles", None)
+    try:
+        if orig_cdt is not None:
+            delattr(_cg.shapely, "constrained_delaunay_triangles")
+        # Concave text + holes + disc background + self-intersecting bowtie contour
+        text_paths = render_text_vector_paths("MAKER 100", font_id="harmony", target_width_mm=22.0)
+        bowtie = {"outer": [[-4, -4], [4, 4], [4, -4], [-4, 4]], "holes": []}
+        res_ec = generate_chip_model({
+            "front_layers": [{"slot": 1, "paths": text_paths}, {"slot": 1, "paths": [bowtie]}],
+            "back_layers": [{"slot": 1, "paths": text_paths}],
+        })
+        rep_ec = check_chip_printability({
+            "front_layers": [{"slot": 1, "paths": text_paths}, {"slot": 1, "paths": [bowtie]}],
+        })
+        assert rep_ec["status"] in ("pass", "warn", "fail")
+        for pname, (pv, pt) in res_ec["parts"].items():
+            assert len(pt) > 0, f"Empty earcut part {pname}"
+            a, b, c = pv[pt].transpose(1, 0, 2)
+            vol = float((a * np.cross(b, c)).sum()) / 6.0
+            assert vol > 0.0, f"Non-positive volume in earcut part {pname}: {vol}"
+        # Watertight manifold check on tray under Earcut fallback!
+        rack_ec = generate_tray(dict(spec=dict(diameter_mm=40), tray=dict(labels=[1, 5, 25], capacity=10)))
+        v, t = rack_ec["parts"]["ScoreTray"]
+        edges = t[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+        _, counts = np.unique(np.sort(edges), axis=0, return_counts=True)
+        assert np.all(counts == 2), "Tray non-manifold under Earcut fallback!"
+        assert set(map(tuple, edges)) == set(map(tuple, edges[:, ::-1]))
+        print("   PASS: Pyodide Earcut fallback (exact watertight meshes) & bowtie repair")
+    finally:
+        if orig_cdt is not None:
+            setattr(_cg.shapely, "constrained_delaunay_triangles", orig_cdt)
+
     print("ALL TESTS PASSED!")
 
 

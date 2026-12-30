@@ -67,6 +67,23 @@ def _clean_ring_pts(pts, tol: float = 1e-3) -> List[Tuple[float, float]]:
     return snapped
 
 
+def _repair_input(geom):
+    if geom is None or geom.is_empty:
+        return None
+    try:
+        if not geom.is_valid:
+            try:
+                geom = make_valid(geom)
+            except Exception:
+                geom = geom.buffer(0)
+    except Exception:
+        try:
+            geom = geom.buffer(0)
+        except Exception:
+            return None
+    return None if (geom is None or geom.is_empty) else geom
+
+
 def _safe_union(geoms) -> Optional[Polygon | MultiPolygon]:
     items = [g for g in geoms if g is not None and not g.is_empty]
     if not items:
@@ -76,7 +93,19 @@ def _safe_union(geoms) -> Optional[Polygon | MultiPolygon]:
     try:
         res = shapely.union_all(items, grid_size=_GEOS_GRID)
     except Exception:
-        res = unary_union(items)
+        repaired = [rg for g in items if (rg := _repair_input(g)) is not None]
+        if not repaired:
+            return None
+        try:
+            res = shapely.union_all(repaired, grid_size=_GEOS_GRID)
+        except Exception:
+            try:
+                res = shapely.union_all(repaired, grid_size=0.01)
+            except Exception:
+                try:
+                    res = unary_union(repaired)
+                except Exception:
+                    return repaired[0]
     return None if (res is None or res.is_empty) else res
 
 
@@ -88,7 +117,17 @@ def _safe_diff(a, b):
     try:
         return shapely.difference(a, b, grid_size=_GEOS_GRID)
     except Exception:
-        return a.difference(b)
+        ra, rb = _repair_input(a), _repair_input(b)
+        if ra is None:
+            return None
+        if rb is None:
+            return ra
+        for gs in (_GEOS_GRID, 0.01, None):
+            try:
+                return shapely.difference(ra, rb, grid_size=gs) if gs else ra.difference(rb)
+            except Exception:
+                continue
+        return ra
 
 
 def _safe_inter(a, b):
@@ -97,14 +136,41 @@ def _safe_inter(a, b):
     try:
         return shapely.intersection(a, b, grid_size=_GEOS_GRID)
     except Exception:
-        return a.intersection(b)
+        ra, rb = _repair_input(a), _repair_input(b)
+        if ra is None or rb is None:
+            return None
+        for gs in (_GEOS_GRID, 0.01, None):
+            try:
+                return shapely.intersection(ra, rb, grid_size=gs) if gs else ra.intersection(rb)
+            except Exception:
+                continue
+        return None
+
+
+def _safe_intersects(a, b) -> bool:
+    if a is None or a.is_empty or b is None or b.is_empty:
+        return False
+    try:
+        return bool(a.intersects(b))
+    except Exception:
+        ra, rb = _repair_input(a), _repair_input(b)
+        if ra is None or rb is None:
+            return False
+        try:
+            return bool(ra.intersects(rb))
+        except Exception:
+            return False
 
 
 def _safe_poly(geom) -> Optional[Polygon | MultiPolygon]:
     """Repair geometry into clean polygonal form (dropping lines/points) cleanly for CPython + Pyodide."""
     if geom is None or geom.is_empty:
         return None
-    if not geom.is_valid:
+    try:
+        valid = geom.is_valid
+    except Exception:
+        valid = False
+    if not valid:
         try:
             geom = make_valid(geom)
         except Exception:
@@ -151,15 +217,509 @@ def _iter_polys(geom) -> List[Polygon]:
     return []
 
 
+class _EarNode:
+    __slots__ = ("i", "x", "y", "prev", "next")
+
+    def __init__(self, i: int, x: float, y: float):
+        self.i = i
+        self.x = x
+        self.y = y
+        self.prev = None
+        self.next = None
+
+
+def _ec_area(p: _EarNode, q: _EarNode, r: _EarNode) -> float:
+    return (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y)
+
+
+def _ec_eq(p1: _EarNode, p2: _EarNode) -> bool:
+    return p1.x == p2.x and p1.y == p2.y
+
+
+def _ec_pt_in_tri(ax: float, ay: float, bx: float, by: float, cx: float, cy: float, px: float, py: float) -> bool:
+    return (
+        (cx - px) * (ay - py) >= (ax - px) * (cy - py)
+        and (ax - px) * (by - py) >= (bx - px) * (ay - py)
+        and (bx - px) * (cy - py) >= (cx - px) * (by - py)
+    )
+
+
+def _ec_pt_in_tri_except_first(ax: float, ay: float, bx: float, by: float, cx: float, cy: float, px: float, py: float) -> bool:
+    return (not (ax == px and ay == py)) and _ec_pt_in_tri(ax, ay, bx, by, cx, cy, px, py)
+
+
+def _ec_remove_node(p: _EarNode) -> None:
+    p.next.prev = p.prev
+    p.prev.next = p.next
+
+
+def _ec_insert_node(i: int, x: float, y: float, last: Optional[_EarNode]) -> _EarNode:
+    p = _EarNode(i, x, y)
+    if last is None:
+        p.prev = p
+        p.next = p
+    else:
+        p.next = last.next
+        p.prev = last
+        last.next.prev = p
+        last.next = p
+    return p
+
+
+def _ec_linked_list(coords: List[Tuple[float, float]], start_idx: int, want_ccw: bool) -> Optional[_EarNode]:
+    n = len(coords)
+    if n < 3:
+        return None
+    s = 0.0
+    j = n - 1
+    for i in range(n):
+        s += (coords[i][0] - coords[j][0]) * (coords[i][1] + coords[j][1])
+        j = i
+    last = None
+    if want_ccw == (s < 0.0):
+        for k in range(n):
+            last = _ec_insert_node(start_idx + k, coords[k][0], coords[k][1], last)
+    else:
+        for k in range(n - 1, -1, -1):
+            last = _ec_insert_node(start_idx + k, coords[k][0], coords[k][1], last)
+    if last is not None and _ec_eq(last, last.next):
+        _ec_remove_node(last)
+        last = last.next
+    return last
+
+
+def _ec_filter_points(start: Optional[_EarNode], end: Optional[_EarNode] = None) -> Optional[_EarNode]:
+    if start is None:
+        return None
+    if end is None:
+        end = start
+    p = start
+    while True:
+        again = False
+        if _ec_eq(p, p.next) or _ec_area(p.prev, p, p.next) == 0.0:
+            _ec_remove_node(p)
+            p = end = p.prev
+            if p is p.next:
+                break
+            again = True
+        else:
+            p = p.next
+        if not again and p is end:
+            break
+    return end
+
+
+def _ec_sign(v: float) -> int:
+    return 1 if v > 0.0 else (-1 if v < 0.0 else 0)
+
+
+def _ec_on_segment(p: _EarNode, q: _EarNode, r: _EarNode) -> bool:
+    return (
+        min(p.x, r.x) <= q.x <= max(p.x, r.x)
+        and min(p.y, r.y) <= q.y <= max(p.y, r.y)
+    )
+
+
+def _ec_intersects(p1: _EarNode, q1: _EarNode, p2: _EarNode, q2: _EarNode) -> bool:
+    o1 = _ec_sign(_ec_area(p1, q1, p2))
+    o2 = _ec_sign(_ec_area(p1, q1, q2))
+    o3 = _ec_sign(_ec_area(p2, q2, p1))
+    o4 = _ec_sign(_ec_area(p2, q2, q1))
+    if o1 != o2 and o3 != o4:
+        return True
+    if o1 == 0 and _ec_on_segment(p1, p2, q1):
+        return True
+    if o2 == 0 and _ec_on_segment(p1, q2, q1):
+        return True
+    if o3 == 0 and _ec_on_segment(p2, p1, q2):
+        return True
+    if o4 == 0 and _ec_on_segment(p2, q1, q2):
+        return True
+    return False
+
+
+def _ec_intersects_polygon(a: _EarNode, b: _EarNode) -> bool:
+    p = a
+    while True:
+        if (
+            p.i != a.i and p.next.i != a.i and p.i != b.i and p.next.i != b.i
+            and _ec_intersects(p, p.next, a, b)
+        ):
+            return True
+        p = p.next
+        if p is a:
+            break
+    return False
+
+
+def _ec_locally_inside(a: _EarNode, b: _EarNode) -> bool:
+    if _ec_area(a.prev, a, a.next) < 0.0:
+        return _ec_area(a, b, a.next) >= 0.0 and _ec_area(a, a.prev, b) >= 0.0
+    return _ec_area(a, b, a.prev) < 0.0 or _ec_area(a, a.next, b) < 0.0
+
+
+def _ec_middle_inside(a: _EarNode, b: _EarNode) -> bool:
+    p = a
+    inside = False
+    px = (a.x + b.x) * 0.5
+    py = (a.y + b.y) * 0.5
+    while True:
+        if ((p.y > py) != (p.next.y > py)) and p.next.y != p.y and (
+            px < (p.next.x - p.x) * (py - p.y) / (p.next.y - p.y) + p.x
+        ):
+            inside = not inside
+        p = p.next
+        if p is a:
+            break
+    return inside
+
+
+def _ec_is_valid_diagonal(a: _EarNode, b: _EarNode) -> bool:
+    return (
+        a.next.i != b.i and a.prev.i != b.i and (not _ec_intersects_polygon(a, b))
+        and (
+            (
+                _ec_locally_inside(a, b) and _ec_locally_inside(b, a) and _ec_middle_inside(a, b)
+                and (_ec_area(a.prev, a, b.prev) != 0.0 or _ec_area(a, b.prev, b) != 0.0)
+            )
+            or (_ec_eq(a, b) and _ec_area(a.prev, a, a.next) > 0.0 and _ec_area(b.prev, b, b.next) > 0.0)
+        )
+    )
+
+
+def _ec_split_polygon(a: _EarNode, b: _EarNode) -> _EarNode:
+    a2 = _EarNode(a.i, a.x, a.y)
+    b2 = _EarNode(b.i, b.x, b.y)
+    an = a.next
+    bp = b.prev
+    a.next = b
+    b.prev = a
+    a2.next = an
+    an.prev = a2
+    b2.next = a2
+    a2.prev = b2
+    bp.next = b2
+    b2.prev = bp
+    return b2
+
+
+def _ec_sector_contains_sector(m: _EarNode, p: _EarNode) -> bool:
+    return _ec_area(m.prev, m, p.prev) < 0.0 and _ec_area(p.next, m, m.next) < 0.0
+
+
+def _ec_find_hole_bridge(hole: _EarNode, outer_node: _EarNode) -> Optional[_EarNode]:
+    p = outer_node
+    hx = hole.x
+    hy = hole.y
+    qx = -math.inf
+    m = None
+    if _ec_eq(hole, p):
+        return p
+    while True:
+        if _ec_eq(hole, p):
+            return p
+        if hy <= p.y and hy >= p.next.y and p.next.y != p.y:
+            x = p.x + (hy - p.y) * (p.next.x - p.x) / (p.next.y - p.y)
+            if x <= hx and x > qx:
+                qx = x
+                m = p if p.x < p.next.x else p.next
+                if x == hx:
+                    return m
+        p = p.next
+        if p is outer_node:
+            break
+    if m is None:
+        return None
+    stop = m
+    mx = m.x
+    my = m.y
+    tan_min = math.inf
+    p = m
+    while True:
+        if (
+            hx >= p.x >= mx and hx != p.x
+            and _ec_pt_in_tri(hx if hy < my else qx, hy, mx, my, qx if hy < my else hx, hy, p.x, p.y)
+        ):
+            tan = abs(hy - p.y) / (hx - p.x)
+            if _ec_locally_inside(p, hole) and (
+                tan < tan_min
+                or (tan == tan_min and (p.x > m.x or (p.x == m.x and _ec_sector_contains_sector(m, p))))
+            ):
+                m = p
+                tan_min = tan
+        p = p.next
+        if p is stop:
+            break
+    return m
+
+
+def _ec_eliminate_hole(hole: _EarNode, outer_node: _EarNode) -> _EarNode:
+    bridge = _ec_find_hole_bridge(hole, outer_node)
+    if bridge is None:
+        return outer_node
+    bridge_rev = _ec_split_polygon(bridge, hole)
+    _ec_filter_points(bridge_rev, bridge_rev.next)
+    res = _ec_filter_points(bridge, bridge.next)
+    return res if res is not None else outer_node
+
+
+def _ec_is_ear(ear: _EarNode) -> bool:
+    a = ear.prev
+    b = ear
+    c = ear.next
+    if _ec_area(a, b, c) >= 0.0:
+        return False
+    ax, bx, cx = a.x, b.x, c.x
+    ay, by, cy = a.y, b.y, c.y
+    x0 = min(ax, bx, cx)
+    y0 = min(ay, by, cy)
+    x1 = max(ax, bx, cx)
+    y1 = max(ay, by, cy)
+    p = c.next
+    while p is not a:
+        if (
+            x0 <= p.x <= x1 and y0 <= p.y <= y1
+            and _ec_pt_in_tri_except_first(ax, ay, bx, by, cx, cy, p.x, p.y)
+            and _ec_area(p.prev, p, p.next) >= 0.0
+        ):
+            return False
+        p = p.next
+    return True
+
+
+def _ec_cure_local(start: _EarNode, triangles: List[Tuple[int, int, int]]) -> Optional[_EarNode]:
+    p = start
+    while True:
+        a = p.prev
+        b = p.next.next
+        if (
+            (not _ec_eq(a, b))
+            and _ec_intersects(a, p, p.next, b)
+            and _ec_locally_inside(a, b)
+            and _ec_locally_inside(b, a)
+        ):
+            triangles.append((a.i, p.i, b.i))
+            _ec_remove_node(p)
+            _ec_remove_node(p.next)
+            p = start = b
+        p = p.next
+        if p is start:
+            break
+    return _ec_filter_points(p)
+
+
+def _ec_split_earcut(start: _EarNode, triangles: List[Tuple[int, int, int]]) -> None:
+    a = start
+    while True:
+        b = a.next.next
+        while b is not a.prev:
+            if a.i != b.i and _ec_is_valid_diagonal(a, b):
+                c = _ec_split_polygon(a, b)
+                a = _ec_filter_points(a, a.next)
+                c = _ec_filter_points(c, c.next)
+                _ec_earcut_linked(a, triangles, 0)
+                _ec_earcut_linked(c, triangles, 0)
+                return
+            b = b.next
+        a = a.next
+        if a is start:
+            break
+
+
+def _ec_earcut_linked(ear: Optional[_EarNode], triangles: List[Tuple[int, int, int]], pass_num: int = 0) -> None:
+    if ear is None:
+        return
+    stop = ear
+    while ear.prev is not ear.next:
+        prev = ear.prev
+        nxt = ear.next
+        if _ec_is_ear(ear):
+            triangles.append((prev.i, ear.i, nxt.i))
+            _ec_remove_node(ear)
+            ear = nxt.next
+            stop = nxt.next
+            continue
+        ear = nxt
+        if ear is stop:
+            if pass_num == 0:
+                _ec_earcut_linked(_ec_filter_points(ear), triangles, 1)
+            elif pass_num == 1:
+                ear = _ec_cure_local(_ec_filter_points(ear), triangles)
+                _ec_earcut_linked(ear, triangles, 2)
+            elif pass_num == 2:
+                _ec_split_earcut(ear, triangles)
+            break
+
+
+def _earcut_polygon(poly: Polygon) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Exact boundary-respecting 2D triangulation (Mapbox Earcut algorithm with hole bridging).
+    Guarantees zero stray triangles crossing concave boundaries or holes in Pyodide (Shapely 2.0.7)
+    where shapely.constrained_delaunay_triangles is unavailable.
+    """
+    def _clean(coords) -> List[Tuple[float, float]]:
+        pts = [(float(c[0]), float(c[1])) for c in list(coords)[:-1]]
+        out: List[Tuple[float, float]] = []
+        for p in pts:
+            if not out or (p[0] != out[-1][0] or p[1] != out[-1][1]):
+                out.append(p)
+        if len(out) >= 2 and out[0] == out[-1]:
+            out.pop()
+        return out
+
+    ext = _clean(poly.exterior.coords)
+    if len(ext) < 3:
+        return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+    all_pts = list(ext)
+    outer_node = _ec_linked_list(ext, 0, want_ccw=True)
+    if outer_node is None or outer_node.next is outer_node.prev:
+        return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+
+    # Record exact directed boundary edges (outer CCW, holes CW) to resolve any T-junctions
+    boundary_edges = set()
+    p0_n = outer_node
+    while True:
+        boundary_edges.add((p0_n.i, p0_n.next.i))
+        p0_n = p0_n.next
+        if p0_n is outer_node:
+            break
+
+    hole_queue: List[_EarNode] = []
+    for h in poly.interiors:
+        hc = _clean(h.coords)
+        if len(hc) < 3:
+            continue
+        start_i = len(all_pts)
+        all_pts.extend(hc)
+        hnode = _ec_linked_list(hc, start_i, want_ccw=False)
+        if hnode is None or hnode is hnode.next:
+            continue
+        p = hnode
+        leftmost = p
+        while True:
+            boundary_edges.add((p.i, p.next.i))
+            if p.x < leftmost.x or (p.x == leftmost.x and p.y < leftmost.y):
+                leftmost = p
+            p = p.next
+            if p is hnode:
+                break
+        hole_queue.append(leftmost)
+
+    if hole_queue:
+        hole_queue.sort(key=lambda n: (n.x, n.y))
+        for hn in hole_queue:
+            outer_node = _ec_eliminate_hole(hn, outer_node)
+
+    tris: List[Tuple[int, int, int]] = []
+    _ec_earcut_linked(outer_node, tris, 0)
+    if not tris:
+        return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+
+    pts_arr = np.asarray(all_pts, dtype=np.float64)
+    # Resolve any T-junctions (collinear boundary vertices or collinear hole-bridge edges)
+    # so every interior edge has an exact reverse pair and every boundary edge matches 1-to-1.
+    for _ in range(16):
+        dir_edges = set()
+        for a, b, c in tris:
+            dir_edges.add((a, b))
+            dir_edges.add((b, c))
+            dir_edges.add((c, a))
+        unmatched = [e for e in dir_edges if (e not in boundary_edges) and ((e[1], e[0]) not in dir_edges)]
+        if not unmatched:
+            break
+        unmatched_set = set(unmatched)
+        did_split = False
+        new_tris: List[Tuple[int, int, int]] = []
+        for a, b, c in tris:
+            hit = -1
+            split_v = -1
+            for ei, (u, v) in enumerate(((a, b), (b, c), (c, a))):
+                if (u, v) not in unmatched_set:
+                    continue
+                ux, uy = all_pts[u]
+                vx, vy = all_pts[v]
+                dx, dy = vx - ux, vy - uy
+                seg_len2 = dx * dx + dy * dy
+                if seg_len2 <= 1e-12:
+                    continue
+                tol_cross = 1e-7 * math.sqrt(seg_len2)
+                xmin, xmax = (ux, vx) if ux < vx else (vx, ux)
+                ymin, ymax = (uy, vy) if uy < vy else (vy, uy)
+                best_t = 2.0
+                for wi, (wx, wy) in enumerate(all_pts):
+                    if wi == u or wi == v:
+                        continue
+                    if xmin - 1e-7 <= wx <= xmax + 1e-7 and ymin - 1e-7 <= wy <= ymax + 1e-7:
+                        if abs(dx * (wy - uy) - dy * (wx - ux)) <= tol_cross:
+                            if (wx - ux) * (wx - vx) + (wy - uy) * (wy - vy) < -1e-10:
+                                t_param = ((wx - ux) * dx + (wy - uy) * dy) / seg_len2
+                                if 1e-9 < t_param < best_t:
+                                    best_t = t_param
+                                    split_v = wi
+                if split_v >= 0:
+                    hit = ei
+                    break
+            if hit == 0:
+                new_tris.append((a, split_v, c))
+                new_tris.append((split_v, b, c))
+                did_split = True
+            elif hit == 1:
+                new_tris.append((b, split_v, a))
+                new_tris.append((split_v, c, a))
+                did_split = True
+            elif hit == 2:
+                new_tris.append((c, split_v, b))
+                new_tris.append((split_v, a, b))
+                did_split = True
+            else:
+                new_tris.append((a, b, c))
+        tris = new_tris
+        if not did_split:
+            break
+
+    tris_arr = np.asarray(tris, dtype=np.int32)
+    p0 = pts_arr[tris_arr[:, 0]]
+    p1 = pts_arr[tris_arr[:, 1]]
+    p2 = pts_arr[tris_arr[:, 2]]
+    cross = (p1[:, 0] - p0[:, 0]) * (p2[:, 1] - p0[:, 1]) - (p1[:, 1] - p0[:, 1]) * (p2[:, 0] - p0[:, 0])
+    keep = np.abs(cross) > 1e-10
+    tris_arr = tris_arr[keep]
+    if len(tris_arr) == 0:
+        return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+    cross = cross[keep]
+    flip = cross < 0.0
+    if np.any(flip):
+        tris_arr[flip] = tris_arr[flip][:, [0, 2, 1]]
+    return pts_arr, tris_arr
+
+
 def _triangulate_polygon(poly: Polygon) -> Tuple[np.ndarray, np.ndarray]:
     """
     Triangulate a 2D Shapely Polygon (possibly with holes) into CCW 2D triangles.
-    Uses Shapely 2.1 constrained_delaunay_triangles when available, with a pure
-    Shapely 2.0 fallback via ops.triangulate + centroid containment filter.
+    Uses Shapely 2.1 constrained_delaunay_triangles when available, with an exact
+    boundary-respecting Mapbox Earcut implementation for Pyodide / Shapely 2.0.
     Returns (pts_2d [V, 2], tris [F, 3]).
     """
     if poly is None or poly.is_empty or poly.area <= 1e-6:
         return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+
+    if not poly.is_valid:
+        repaired = _safe_poly(poly)
+        if repaired is None:
+            return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+        sub_polys = _iter_polys(repaired)
+        if len(sub_polys) != 1:
+            vs, ts, off = [], [], 0
+            for sp in sub_polys:
+                v2, t2 = _triangulate_polygon(sp)
+                if len(t2) > 0:
+                    vs.append(v2)
+                    ts.append(t2 + off)
+                    off += len(v2)
+            if not ts:
+                return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+            return np.vstack(vs), np.vstack(ts)
+        poly = sub_polys[0]
 
     tri_polys: List[Polygon] = []
     if hasattr(shapely, "constrained_delaunay_triangles"):
@@ -171,22 +731,9 @@ def _triangulate_polygon(poly: Polygon) -> Tuple[np.ndarray, np.ndarray]:
 
     if not tri_polys:
         try:
-            raw = triangulate(poly)
-            prepared = shapely.prepared.prep(poly) if hasattr(shapely, "prepared") else None
-            for t in raw:
-                if t.area <= 1e-8:
-                    continue
-                c = t.representative_point()
-                if prepared is not None:
-                    if prepared.contains(c):
-                        tri_polys.append(t)
-                elif poly.contains(c):
-                    tri_polys.append(t)
+            return _earcut_polygon(poly)
         except Exception:
             return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
-
-    if not tri_polys:
-        return np.zeros((0, 2), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
 
     vert_map: Dict[Tuple[float, float], int] = {}
     verts: List[Tuple[float, float]] = []
@@ -399,7 +946,10 @@ def build_chip_outline(
 def _framed_rim(frame, outer, width, style, count, ring, ring_width, hole):
     """Lay ornaments out by distance along the perimeter, starting at top centre."""
     center = frame.buffer(-width)
-    band = outer.difference(center)
+    try:
+        band = outer.difference(center)
+    except Exception:
+        band = _safe_poly(_safe_diff(outer, center))
     count = {"five_band": 8, "sunburst": 16, "card_pips": 18}.get(style, count)
     if style == "semicircle" and count < 8:
         count = 12
@@ -471,11 +1021,25 @@ def _framed_rim(frame, outer, width, style, count, ring, ring_width, hole):
             ticks.append(bar(v,.115,mid-h,mid+h))
     if ring == "solid":
         ticks = [frame.buffer(-width*.45).difference(frame.buffer(-width*.45-min(ring_width,width*.32)))]
-    accent = band.intersection(_safe_union(accents)) if accents else None
+    if accents:
+        u_acc = _safe_union(accents)
+        try:
+            accent = band.intersection(u_acc)
+        except Exception:
+            accent = _safe_poly(_safe_inter(band, u_acc))
+    else:
+        accent = None
     if keep is not None:
-        ticks = [g.difference(keep) for g in ticks] if ring == "solid" else [g for g in ticks if not g.intersects(keep)]
+        ticks = [_safe_diff(g, keep) for g in ticks] if ring == "solid" else [g for g in ticks if not _safe_intersects(g, keep)]
     tick = _safe_poly(_safe_inter(_safe_union(ticks), band)) if ticks else None
-    return center, band.difference(accent) if accent is not None else band, accent, tick
+    if accent is not None:
+        try:
+            rim_a_out = band.difference(accent)
+        except Exception:
+            rim_a_out = _safe_poly(_safe_diff(band, accent))
+    else:
+        rim_a_out = band
+    return center, rim_a_out, accent, tick
 
 
 def build_rim_patterns(
@@ -758,10 +1322,10 @@ def build_inner_ring_pattern(
     # Keep complete marks clear of the reinforced collar and contrasting edge.
     if hole_poly is not None:
         hole_keepout = hole_poly.buffer(1.85)
-        geoms = [g for g in geoms if not g.intersects(hole_keepout)]
+        geoms = [g for g in geoms if not _safe_intersects(g, hole_keepout)]
     if rim_b is not None:
         rb_keepout = rim_b.buffer(0.45)
-        geoms = [g for g in geoms if not g.intersects(rb_keepout)]
+        geoms = [g for g in geoms if not _safe_intersects(g, rb_keepout)]
     ring_geom = _safe_poly(_safe_union(geoms)) if geoms else None
     return ring_geom, safe_r
 
@@ -769,14 +1333,7 @@ def build_inner_ring_pattern(
 def layers_to_shapely(layers: List[Dict[str, Any]]) -> List[Tuple[int, Polygon | MultiPolygon]]:
     """
     Convert frontend serialized graphic layers into [(slot_index, Shapely Polygon/MultiPolygon)].
-    Expected layer schema:
-      {
-        "slot": 2,
-        "paths": [
-          { "outer": [[x, y], ...], "holes": [ [[x, y], ...], ... ] },
-          ...
-        ]
-      }
+    Repairs self-intersecting outer/hole rings safely before boolean operations.
     """
     out: List[Tuple[int, Polygon | MultiPolygon]] = []
     if not layers:
@@ -796,7 +1353,23 @@ def layers_to_shapely(layers: List[Dict[str, Any]]) -> List[Tuple[int, Polygon |
                     holes.append(hc)
             try:
                 poly = Polygon(outer, holes)
-                fixed = _safe_poly(poly)
+                if poly.is_valid:
+                    fixed = _safe_poly(poly)
+                else:
+                    # Repair exterior & holes independently so self-intersections never corrupt or throw
+                    ext_poly = _safe_poly(Polygon(outer))
+                    if ext_poly is None:
+                        fixed = None
+                    elif holes:
+                        hole_polys = []
+                        for hc in holes:
+                            hp = _safe_poly(Polygon(hc))
+                            if hp is not None:
+                                hole_polys.append(hp)
+                        hole_u = _safe_poly(_safe_union(hole_polys)) if hole_polys else None
+                        fixed = _safe_poly(_safe_diff(ext_poly, hole_u)) if hole_u is not None else ext_poly
+                    else:
+                        fixed = ext_poly
                 if fixed is not None:
                     polys.extend(_iter_polys(fixed))
             except Exception:

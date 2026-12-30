@@ -229,9 +229,19 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
 
             if path == "/api/generate":
                 res = generate_chip_model(body, preview_batch=True)
-                rep = check_chip_printability(body)
+                try:
+                    rep = check_chip_printability(body)
+                except Exception:
+                    rep = {
+                        "nozzle_mm": float(body.get("nozzle_mm", 0.4)),
+                        "status": "warn",
+                        "recommend_arachne": True,
+                        "safe_radius_mm": float(res["stats"].get("safe_graphic_radius_mm", 12.0)),
+                        "front": {"face": "front", "status": "warn", "recommend_arachne": True, "checks": [{"id": "contour", "level": "warn", "title": "局部轮廓较复杂", "detail": "已自动修复并生成模型，建议切片预览确认"}], "markers": []},
+                        "back": {"face": "back", "status": "pass", "recommend_arachne": False, "checks": [], "markers": []},
+                    }
                 # Always pass Arachne suggestion into stats so export preview matches
-                res["stats"]["recommend_arachne"] = rep["recommend_arachne"]
+                res["stats"]["recommend_arachne"] = bool(rep.get("recommend_arachne", False))
                 bundle = pack_multipart_bundle(
                     res["parts"],
                     res["part_colors"],

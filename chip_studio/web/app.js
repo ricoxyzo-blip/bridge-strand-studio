@@ -688,7 +688,9 @@ async function addTextItem(faceKey, text, mode, opts = {}) {
   const wMm = opts.wMm ?? (sameMode ? prev.wMm : null) ?? (isArc ? 19.0 : 18.0);
   const hMm = opts.hMm ?? (sameMode ? prev.hMm : null) ?? (isArc ? 0.0 : 7.0);
   const letterSpacing = opts.letterSpacing ?? prev?.letterSpacing ?? 0;
+  const targetFace = opts.detached ? null : getFace(faceKey);
   const paths = await fetchCrispText(txt, fontId, mode, wMm, hMm, letterSpacing, opts.allowWasmLazy !== false);
+  if (targetFace && targetFace !== getFace(faceKey)) return null;
   if (!paths.length) return null;
   const pal = state.spec.palette;
   const slot = opts.slot ?? opts.updateItem?.layersRaw?.[0]?.slot ?? highContrastSlot(state.spec.slot_map.base ?? 0, pal);
@@ -3146,7 +3148,7 @@ async function applyTemplate(tplId) {
 
   if (t.isSet) {
     toast("正在生成 1/5/25/100/500/1000 计分套装...");
-    state.plateQueue = [];
+    const queue = [];
     for (const ps of state.presets.chip_set_presets || []) {
       const fPaths = await fetchCrispText(ps.value, "narrow", "straight", 18.0, 9.0);
       const sp = {
@@ -3162,10 +3164,13 @@ async function applyTemplate(tplId) {
         front_layers: [{ slot: highContrastSlot(ps.slots.base, ps.colors), paths: fPaths }],
         back_layers: [{ slot: highContrastSlot(ps.slots.base, ps.colors), paths: fPaths }],
       };
-      state.plateQueue.push({ ...sp, mix_name: String(ps.value) + (document.documentElement.lang === "en" ? " pts" : " 分"), mix_qty: 1 });
+      if (state.activeTemplate !== t.id) return;
+      queue.push({ ...sp, mix_name: String(ps.value) + (document.documentElement.lang === "en" ? " pts" : " 分"), mix_qty: 1 });
     }
-    state.spec = structuredClone(state.plateQueue[3]); // Show 100-value black/gold chip in preview
     const txtPaths = await fetchCrispText("100", "narrow", "straight", 18.0, 9.0);
+    if (state.activeTemplate !== t.id) return;
+    state.plateQueue = queue;
+    state.spec = structuredClone(queue[3]);
     const valSlot = highContrastSlot(state.spec.slot_map.base, state.spec.palette);
     state.faces = {
       front: { items: [{ id: uid("txt"), type: "text", label: "100", layersRaw: [{ slot: valSlot, label: "100", paths: txtPaths }], meta: { kind: "text", text: "100", font: "narrow", mode: "straight" }, transform: defaultTf(), visible: true }], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } },
@@ -3181,6 +3186,7 @@ async function applyTemplate(tplId) {
 
   state.faces.front = { items: [], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } };
   state.faces.back = { items: [], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } };
+  const templateFront = state.faces.front;
   const frontSlot = t.rim === "five_band" ? (state.spec.slot_map.inner_ring ?? 1) : highContrastSlot(state.spec.slot_map.base, state.spec.palette);
   if (t.art && t.denomValue && t.artFrame) {
     const makeFrame = () => ({
@@ -3194,6 +3200,7 @@ async function applyTemplate(tplId) {
       const [border, top, bottom] = splitCasinoFrame(makeFrame(), uid);
       state.faces[side].items.push(border, top);
       await addTextItem(side, t.denomValue, "straight", { fontId: "narrow", slot: 1, fieldRole: "denom", wMm: 16.5, hMm: dH, allowWasmLazy: false });
+      if (state.faces.front !== templateFront) return;
       state.faces[side].items.push(bottom);
     }
   } else if (t.art) {
@@ -3206,6 +3213,7 @@ async function applyTemplate(tplId) {
   }
   if (t.text) {
     const caption = await addTextItem("front", t.text, "straight", { fontId: "harmony", wMm: 22.0, allowWasmLazy: false });
+    if (state.faces.front !== templateFront) return;
     if (caption) caption.meta.templateCaption = true;
   }
   if (!t.artFrame && state.faces.front.items.length > 1) autoArrangeFace("front");
@@ -3217,6 +3225,7 @@ async function applyTemplate(tplId) {
     state.faces.back.items.push(back);
   }
   else if (t.icon) state.faces.back.items.push(makeIconItem(t.icon, highContrastSlot(state.spec.slot_map.base, state.spec.palette)));
+  if (state.faces.front !== templateFront) return;
   state.faces.front.selectedId = null;
   state.faces.back.selectedId = null;
 
@@ -6624,7 +6633,7 @@ async function init() {
   }
   state.hasDraft = false;
   await applyTemplate("classic_seg");
-  enterLanding();
+  if (state.activeTemplate === "classic_seg" && document.body.classList.contains("landing-mode")) enterLanding();
 }
 
 init().catch((err) => {

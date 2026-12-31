@@ -39,7 +39,7 @@ from core.chip_presets import (
 from core.chip_generator import generate_chip_model
 from core.chip_plate import generate_mixed_plate, export_mix_zip
 from core.chip_tray import generate_tray, export_tray, plan_tray_boxes
-from core.chip_printability import check_chip_printability, auto_fix_layers, auto_optimize_spec
+from core.chip_printability import check_chip_printability, auto_fix_layers, auto_optimize_spec, require_printable_layout
 from core.chip_text import FONT_PRESETS, render_text_vector_paths
 from core.mesh_utils import mesh_to_stl_bytes
 from core.exporter_3mf import mesh_to_3mf_bytes
@@ -322,8 +322,9 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/export/3mf":
-                res = generate_chip_model(body)
                 rep = check_chip_printability(body)
+                require_printable_layout(rep)
+                res = generate_chip_model(body)
                 slicer_profile = dict(res["slicer_profile"])
                 if rep.get("recommend_arachne"):
                     slicer_profile["wall_generator"] = "arachne"

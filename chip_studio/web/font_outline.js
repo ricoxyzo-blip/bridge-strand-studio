@@ -182,6 +182,7 @@ function pathsBounds(paths) {
 
 function mapPaths(paths, fn) {
   return paths.map((p) => ({
+    ...(p.track != null ? {track:p.track} : {}),
     outer: p.outer.map(fn),
     holes: (p.holes || []).map((h) => h.map(fn)),
   }));
@@ -210,6 +211,7 @@ export async function outlineTextOpentype(text, fontId = "harmony", mode = "stra
   if (!font) return null;
   const fallbackFont = await loadFontFile("HarmonyOS_Sans_SC_Bold.ttf");
   const baseSize = 100.0;
+  const cjk = /\p{Script=Han}/u.test(content);
 
   if (mode === "ring") {
     const chars = [...content.replace(/\n/g, " ").trim(), " ", "·", " "];
@@ -257,10 +259,11 @@ export async function outlineTextOpentype(text, fontId = "harmony", mode = "stra
     if (!charGeoms.length) return [];
     const totalW = charGeoms.reduce((s, x) => s + x[1], 0);
     const chipArcR = Math.min(11.4, Math.max(8.2, targetWidthMm * 0.60));
-    let s = 3.5 / baseSize;
+    const glyphHeight = Math.max(...charGeoms.map(([, , bb]) => bb?.h || 0));
+    let s = targetHeightMm > 0 && glyphHeight > 0 ? targetHeightMm / glyphHeight : 3.5 / baseSize;
     let arcR = chipArcR / s;
     const naturalAngle = totalW / arcR;
-    const maxAngle = Math.min((150 * Math.PI) / 180, naturalAngle);
+    const maxAngle = Math.min(((targetHeightMm > 0 ? 116 : 150) * Math.PI) / 180, naturalAngle);
     if (naturalAngle > maxAngle) {
       s *= maxAngle / naturalAngle;
       arcR = chipArcR / s;
@@ -272,6 +275,7 @@ export async function outlineTextOpentype(text, fontId = "harmony", mode = "stra
       const midAng = curAng + da * 0.5;
       if (g && bb) {
         const isTop = mode === "top_arc";
+        if (cjk) for (const p of g) p.track = (isTop ? -1 : 1) * midAng / maxAngle;
         const rot = isTop ? -midAng : midAng;
         const c = Math.cos(rot), sn = Math.sin(rot);
         const px = Math.sin(midAng) * arcR;
@@ -293,11 +297,13 @@ export async function outlineTextOpentype(text, fontId = "harmony", mode = "stra
   for (const ln of lines) {
     const glyphs = [];
     let cursorX = 0;
-    for (const ch of ln) {
+    const chars = [...ln];
+    for (const [i, ch] of chars.entries()) {
       if (ch === " ") { cursorX += 34.0; continue; }
       const g = glyphPolys(font, fallbackFont, ch, baseSize);
       if (!g) continue;
       const bb = pathsBounds(g);
+      if (cjk && chars.length > 1) for (const p of g) p.track = i / (chars.length - 1) - .5;
       glyphs.push(...mapPaths(g, ([x, y]) => [x + cursorX - bb.minX, y]));
       cursorX += bb.w + 8.5 + letterSpacing * 10.0;
     }

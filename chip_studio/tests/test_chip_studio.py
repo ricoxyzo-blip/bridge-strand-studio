@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from core.chip_presets import default_chip_spec, RIM_STYLES, INNER_RING_STYLES, HOLE_STYLES, CRAFT_MODES
+from core.chip_generator import layers_to_shapely
 from core.chip_generator import generate_chip_model, _pack_rows, repeat_plan, _framed_rim, build_chip_outline, build_rim_patterns, build_inner_ring_pattern
 from core.chip_plate import generate_mixed_plate, mixed_runs, export_mix_zip
 from core.chip_printability import check_chip_printability, auto_fix_layers
@@ -25,6 +26,46 @@ def rect_layer(slot: int, x0: float, y0: float, x1: float, y1: float):
 
 
 def main():
+    # One stroke per character: nozzle changes must always start from the source.
+    strokes = rect_layer(1, -1, -2, -.7, 2)
+    strokes["paths"] += rect_layer(1, .7, -2, 1, 2)["paths"]
+    strokes["cjk"] = dict(mode="straight", track=[-.5, .5])
+    def lettering(nozzle):
+        return layers_to_shapely([strokes], nozzle)[0][1]
+    fine, coarse = lettering(.2), lettering(.4)
+    assert coarse.area > fine.area and len(coarse.geoms) == 2
+    assert coarse.geoms[0].distance(coarse.geoms[1]) > fine.geoms[0].distance(fine.geoms[1])
+    assert lettering(.2).equals(fine)
+    neighbour = rect_layer(1, 1.7, -2, 2, 2)
+    a, b = layers_to_shapely([strokes, neighbour], .4)
+    assert a[1].distance(b[1]) >= .3
+    assert b[1].equals(layers_to_shapely([neighbour])[0][1])
+
+    bad = dict(default_chip_spec(), front_layers=[rect_layer(1, 14, 1, 21, 3)])
+    for run, reason in [
+        (lambda: export_mix_zip({"chips": [default_chip_spec(), bad]}), "第 2 款"),
+        (lambda: mixed_runs([(-20, -20, 20, 20)], [1], [set("abcde")]), "5 色"),
+    ]:
+        try:
+            run()
+        except ValueError as exc:
+            assert reason in str(exc), str(exc)
+        else:
+            raise AssertionError(reason)
+
+    # An oversized decorative fill is expected. A real overflow on top is not.
+    plaque = dict(default_chip_spec(), outline="plaque")
+    decor = [dict(rect_layer(0, -14, -10, 14, 10), role="window"),
+             dict(rect_layer(1, -33, -33, 0, 0), role="field"),
+             dict(rect_layer(1, 29, 0, 31, 2), role="pattern")]
+    for left, expected in [(0, "pass"), (31, "fail")]:
+        plaque["front_layers"] = [rect_layer(1, left, -6, left+5, -3), *decor]
+        checks = check_chip_printability(plaque)["front"]["checks"]
+        assert next(c["level"] for c in checks if c["id"] == "margin") == expected
+    plaque["front_layers"] = decor
+    stats = generate_chip_model(plaque)["stats"]
+    assert stats["single_size_mm"] == [64.53, 43.6]
+    assert len(stats["used_colors"]) == stats["color_count"]
     print("1) Testing all rim / inner-ring / hole / craft combinations...")
     for rs in RIM_STYLES:
         spec = default_chip_spec()
@@ -452,6 +493,18 @@ def main():
         a, b, c = v[t].transpose(1, 0, 2)
         vol = float((a * np.cross(b, c)).sum()) / 6.0
         assert vol > 0.0, f"{label} non-positive signed volume: {vol}"
+
+    for outline, style in (("plaque", "five_band"), ("plaque", "checker"), ("circle", "checker")):
+        for fast in (True, False):
+            sample = generate_chip_model(dict(default_chip_spec(), outline=outline, rim_style=style,
+                rim_count=12, edge_profile="round", chamfer_mm=.4, inner_ring_style="none"), fast_preview=fast)
+            for key, (v, faces) in sample["parts"].items():
+                start = 0
+                for role, size in sample["stats"]["part_runs"][key]:
+                    if role in ("rim_a", "rim_b"):
+                        vertices, indices = np.unique(v[faces[start:start+size]].reshape(-1, 3), axis=0, return_inverse=True)
+                        _assert_manifold(vertices, indices.reshape(-1, 3), (outline, style, fast, role))
+                    start += size
 
     # Verify both CPython CDT and Pyodide Earcut fallback on Clicker (base & cap) + Stand (1 & 3 slots)
     for use_earcut in (False, True):

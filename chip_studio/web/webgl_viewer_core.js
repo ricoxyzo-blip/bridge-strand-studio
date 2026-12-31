@@ -1,3 +1,4 @@
+import { uiText } from "./i18n.js";
 /**
  * Chip Studio WebGL2 Viewport Core (zero external dependencies):
  * - Deep felt-green / dark charcoal tabletop studio cyclorama (no fake invented hardware pull tab!)
@@ -82,7 +83,7 @@ function createNeutralBedTextureCanvas(bedMm, labelTitle) {
   ctx.textAlign = "right";
   ctx.fillStyle = "rgba(226, 193, 116, 0.72)";
   ctx.font = "600 18px 'Microsoft YaHei', sans-serif";
-  ctx.fillText("前侧", bx0 + bw - 18, by0 + bh - 13);
+  ctx.fillText(uiText("前侧"), bx0 + bw - 18, by0 + bh - 13);
 
   return cvs;
 }
@@ -610,6 +611,11 @@ void main() { fragColor = uColor; }`;
       camTarget[2] + camDist * Math.sin(camPitch),
     ];
     const proj = mat4Persp(Math.PI / 4, canvas.width / Math.max(1, canvas.height), 2.0, 1200);
+    // Preserve user zoom and orientation when a drawer changes the canvas aspect.
+    if (options.fitShortSide && canvas.width < canvas.height) {
+      proj[0] *= canvas.width / canvas.height;
+      proj[5] *= canvas.width / canvas.height;
+    }
     const view = mat4LookAt(eye, camTarget, [0, 0, 1]);
     const mvp = mat4Mul(proj, view);
     const fromAbove = eye[2] > 0.2;

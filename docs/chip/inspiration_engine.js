@@ -228,7 +228,7 @@ export function generateInspirationBatch(ctx) {
   const lockOutline = intent === "around" && Boolean(locks.outline);
   const lockPattern = intent === "around" && Boolean(locks.pattern);
   const lockPalette = intent === "around" && Boolean(locks.palette);
-  const lockContent = intent === "around" || Boolean(locks.content) || hasUserProtected;
+  const lockContent = hasUserProtected || (intent === "around" && locks.content !== false);
 
   const curOutline = currentSpec.outline || "circle";
   const curPalette = [...(currentSpec.palette || ["#1F2227", "#C99B3B"])];
@@ -307,6 +307,9 @@ export function generateInspirationBatch(ctx) {
     let pattern = arch.pattern ? JSON.parse(JSON.stringify(arch.pattern)) : null;
     let keepout = arch.keepout ? { ...arch.keepout } : { mode: "auto" };
 
+    if (!lockPattern && (pattern || field.kind !== "none") && keepout.mode === "none") {
+      keepout = { mode: "auto" };
+    }
     if (hasQr) {
       if (pattern && pattern.mode === "single") {
         filteredOut++;

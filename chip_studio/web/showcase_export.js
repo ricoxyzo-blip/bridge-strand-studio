@@ -1,3 +1,4 @@
+import { uiText } from "./i18n.js";
 /**
  * 1080x1080 shareable Front + Back Dual-Face Tabletop Postcard PNG generator for Chip Studio.
  * Composites Front + Back chips over velvet felt tabletop, numbered light-before-dark filament
@@ -40,15 +41,15 @@ export function renderShowcaseCardPng({
   ctx.font = "600 18px 'ChipHarmony', 'Microsoft YaHei', sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  ctx.fillText("ELEGOO · 筹码工坊", S * 0.5, 66);
+  ctx.fillText(uiText("ELEGOO · 筹码工坊"), S * 0.5, 66);
 
   ctx.fillStyle = "#F4F2EC";
   ctx.font = "700 44px 'ChipHarmony', 'Microsoft YaHei', sans-serif";
-  ctx.fillText(title || "自定义多色筹码", S * 0.5, 102);
+  ctx.fillText(title === "自定义多色筹码" || !title ? uiText("自定义多色筹码") : title, S * 0.5, 102);
 
   ctx.fillStyle = "rgba(226, 193, 116, 0.92)";
   ctx.font = "600 22px 'ChipHarmony', 'Microsoft YaHei', sans-serif";
-  ctx.fillText(subtitle || "40 × 3.0 mm · 整圈实心芯", S * 0.5, 162);
+  ctx.fillText(uiText(subtitle || "40 × 3.0 mm · 整圈实心芯"), S * 0.5, 162);
 
   // Draw Front & Back crisp chips onto offscreen canvases and place with deep tabletop shadow
   const chipSize = 408;
@@ -77,7 +78,7 @@ export function renderShowcaseCardPng({
     ctx.fillStyle = "rgba(244, 242, 236, 0.78)";
     ctx.font = "600 20px 'ChipHarmony', 'Microsoft YaHei', sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(caption, cx, cy + chipSize * 0.5 + 24);
+    ctx.fillText(document.documentElement.lang === "en" ? caption.split(" · ").pop() : caption, cx, cy + chipSize * 0.5 + 24);
   };
 
   drawSide("front", S * 0.305, S * 0.495, "正面 · FRONT");
@@ -115,7 +116,7 @@ export function renderShowcaseCardPng({
       ctx.font = "600 16px 'ChipHarmony', 'Microsoft YaHei', sans-serif";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(label.slice(0, 5), x + 38, stripY + 21);
+      ctx.fillText(uiText(label).slice(0, 10), x + 38, stripY + 21);
     });
   }
 
@@ -144,7 +145,7 @@ export function renderShowcaseCardPng({
         ctx.font = "600 14px 'ChipHarmony', 'Microsoft YaHei', sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
-        ctx.fillText("扫码同款创作", cardX + cardW * 0.5, cardY + cardW + 6);
+        ctx.fillText(uiText("扫码同款创作"), cardX + cardW * 0.5, cardY + cardW + 6);
       }
     } catch {}
   }

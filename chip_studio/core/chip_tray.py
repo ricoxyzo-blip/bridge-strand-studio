@@ -488,6 +488,12 @@ def generate_tray(body):
     return dict(parts=parts, part_colors=colors, stats=stats)
 
 
+def english_box_line(box):
+    rows = ", ".join(f"Slot {r['slot_in_box']} (engraving {r['engrave_label']}): {r['display_label']} x {r['qty']}" for r in box["rows"])
+    return (f"Box {box['box_index']} ({box['group_label']} | Rows: {len(box['rows'])} | "
+            f"{box['loaded_qty']}/{box['nominal_capacity']} chips | width with lid {box['lid_width_mm']} mm): {rows}")
+
+
 def export_tray(body):
     thumb_b64 = body.get("thumbnail_png_b64")
     thumb_bytes = base64.b64decode(thumb_b64.split(",")[-1]) if isinstance(thumb_b64, str) and thumb_b64 else None
@@ -526,9 +532,15 @@ def export_tray(body):
         return f"chip_display_stand_{slots}slot.3mf", data
     if tray_opts.get("multi_box_chips"):
         chips = tray_opts["multi_box_chips"]
+        if body.get("language") == "en":
+            chips = [dict(sp, mix_name=sp.get("mix_name") or f"Design {i}") for i, sp in enumerate(chips, 1)]
         plan = plan_tray_boxes(chips, row_capacity=int(tray_opts.get("capacity") or 20), fit=str(tray_opts.get("fit") or "standard"))
         data = io.BytesIO()
+        english = body.get("language") == "en"
         map_lines = [
+            "=== Case and slot guide ===",
+            f"{plan['loaded_total']} chips | Capacity: {plan['nominal_capacity']} | Boxes: {plan['box_count']}", ""
+        ] if english else [
             "=== 配套收纳盒与格位对照表 ===",
             f"装入总枚数：{plan['loaded_total']} 枚 · 标准格总容量：{plan['nominal_capacity']} 枚 · 共 {plan['box_count']} 个盒",
             "",
@@ -544,7 +556,7 @@ def export_tray(body):
                     ))
                     archive.writestr(f"box_{b['box_index']:02d}_{len(eng)}rows_{suf}.3mf", raw_bytes)
                 row_txt = "、".join(f"第{r['slot_in_box']}格(刻字 {r['engrave_label']}): {r['display_label']}×{r['qty']}枚" for r in b["rows"])
-                map_lines.append(f"盒 {b['box_index']}（{b['group_label']} · {len(b['rows'])} 排 · 装入 {b['loaded_qty']}/{b['nominal_capacity']} 枚 · 含盖宽 {b['lid_width_mm']}mm）：{row_txt}")
+                map_lines.append(english_box_line(b) if english else f"盒 {b['box_index']}（{b['group_label']} · {len(b['rows'])} 排 · 装入 {b['loaded_qty']}/{b['nominal_capacity']} 枚 · 含盖宽 {b['lid_width_mm']}mm）：{row_txt}")
             archive.writestr("tray-mapping.txt", ("\n".join(map_lines)).encode("utf-8-sig"))
         return f"chip_boxes_{plan['box_count']}x_{plan['loaded_total']}pcs.zip", data.getvalue()
     if tray_opts.get("set"):

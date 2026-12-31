@@ -21,6 +21,21 @@ function lettering(word,top) {
       rotateDeg:(top?-1:1)*a*180/Math.PI,scale:.049});
   });
 }
+// Split only the known lettering, preserving custom frame geometry and ink.
+const captions = [["ROYAL", "top_arc"], ["CLUB", "bot_arc"]].map(([text, mode]) =>
+  ({ text, mode, paths: lettering(text, mode === "top_arc") }));
+const captionKey = JSON.stringify(captions.flatMap(c => c.paths));
+export function splitCasinoFrame(frame, uid) {
+  if (!frame.meta?.editionFrame || frame.layersRaw?.length !== 2) return [frame];
+  const [ink, border] = frame.layersRaw;
+  if (JSON.stringify(ink.paths) !== captionKey) return [frame];
+  return [{ ...frame, layersRaw: [border] }, ...captions.map(({ text, mode, paths }) => ({
+    id: uid("txt"), type: "text", label: text, visible: frame.visible,
+    transform: { ...frame.transform },
+    meta: { kind: "text", text, mode, font: "sans", wMm: 17.25, hMm: 3.92, editionArc: true },
+    layersRaw: [{ slot: ink.slot, label: text, paths: structuredClone(paths) }],
+  }))];
+}
 function casinoFrame(valueLen = 3) {
   const jewel = path([[10.05,0],[11.15,1.55],[12.25,0],[11.15,-1.55]]);
   return [

@@ -62,6 +62,12 @@ export const BASE_MOTIFS = [
     desc: "圆顶拱门内框或实心徽章底，适合放分值与图标",
     defaults: { widthMm: 15.5, heightMm: 17.0, strokeMm: 1.3, filled: false },
   },
+  { id: "bezel", name: "环扣", desc: "中空圆环，保留中心底色", defaults: {} },
+  { id: "facet", name: "菱晶", desc: "圆角菱形刻面", defaults: {} },
+  { id: "cross", name: "十字", desc: "等臂十字纹", defaults: {} },
+  { id: "wave", name: "波浪", desc: "等宽连续波峰", defaults: {} },
+  { id: "fan", name: "扇贝", desc: "五瓣扇形轮廓", defaults: {} },
+  { id: "burst", name: "星芒", desc: "四向内弧星芒", defaults: {} },
 ];
 
 /* ---- Geometry Primitives ---- */
@@ -159,10 +165,33 @@ function offsetPolylinePolygon(pts, halfW) {
 }
 
 /**
- * Build exact printable 2D vector paths for one of the 3 core parametric base motifs.
+ * Build printable 2D vector paths for a base motif.
  * Coordinates are in mm, centered around (0, 0).
  */
 export function buildBaseMotifPaths(motifId, params = {}) {
+  if (motifId === "bezel") return [{ outer: makeCirclePoly(0, 0, 2.15), holes: [makeCirclePoly(0, 0, 1.1).reverse()] }];
+  if (motifId === "facet") return [{ outer: roundedPolyContour([[0,-1.9],[2.8,0],[0,1.9],[-2.8,0]], 0.35), holes: [] }];
+  if (motifId === "cross") return [{ outer: [[-.7,-2.1],[.7,-2.1],[.7,-.7],[2.1,-.7],[2.1,.7],[.7,.7],[.7,2.1],[-.7,2.1],[-.7,.7],[-2.1,.7],[-2.1,-.7],[-.7,-.7]], holes: [] }];
+  if (motifId === "wave") {
+    const wave = Array.from({length: 49}, (_, i) => roundPt(i / 8 - 3, .85 * Math.sin(i * Math.PI / 24)));
+    return [{ outer: offsetPolylinePolygon(wave, .52), holes: [] }];
+  }
+  if (motifId === "fan") {
+    const outer = [[-.7,-1.8],[.7,-1.8]];
+    for (let i = 0; i <= 80; i++) {
+      const a = .52 + (Math.PI - 1.04) * i / 80;
+      const r = 3.1 + .4 * Math.sin(i * Math.PI / 16) ** 2;
+      outer.push(roundPt(r * Math.cos(a), r * Math.sin(a) - 1.5));
+    }
+    return [{ outer, holes: [] }];
+  }
+  if (motifId === "burst") {
+    const outer = Array.from({length: 96}, (_, i) => {
+      const a = i * Math.PI / 48, r = 1.15 + 1.25 * Math.cos(2 * a) ** 4;
+      return roundPt(r * Math.cos(a), r * Math.sin(a));
+    });
+    return [{ outer, holes: [] }];
+  }
   if (motifId === "leaf") {
     const L = Math.max(2.4, Math.min(14.0, Number(params.lengthMm ?? 5.4)));
     const W = Math.max(1.2, Math.min(8.0, Number(params.widthMm ?? 2.5)));
@@ -524,7 +553,7 @@ export function compileFieldPartition(fieldSpec, chipSpec, baseSlot, accentSlot)
 
 /* ---- Main Pattern Compiler (Motif + Arrangement + Keepout) ---- */
 
-function getInnerHoleInfo(spec) {
+export function getInnerHoleInfo(spec) {
   if (spec?.hole_style !== "inner_hole") return null;
   const rMm = Number(spec?.diameter_mm || 40) * 0.5;
   const outline = spec?.outline || "circle";
@@ -538,7 +567,7 @@ function getInnerHoleInfo(spec) {
  * Compile a live pattern item (Motif + Repeat Rule) into printable polygon layers.
  * Returns { layers, metaInfo: { instanceCount, safeMaxCount, clamped, perimeterMm } }.
  */
-export function compilePatternItem(patternCfg, chipSpec) {
+export function compilePatternItem(patternCfg, chipSpec, keep = null, field = []) {
   const cfg = patternCfg || {};
   const mode = cfg.mode || "perimeter";
   const slot = Number(cfg.slot ?? 1);
@@ -576,6 +605,18 @@ export function compilePatternItem(patternCfg, chipSpec) {
   const unitMirrored = flipX(unitScaled);
 
   const outPaths = [];
+  const inverse = [];
+  const windows = (keep?.paths || []).map(p => ({...polyBBox([p]), ring: p.outer}));
+  const baseSlot = chipSpec.slot_map?.base ?? 0;
+  const matching = field.filter(lr => lr.slot === slot).flatMap(lr => lr.paths);
+  function inside([x, y], ring) {
+    let hit = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [a, b] = ring[i], [c, d] = ring[j];
+      if ((b > y) !== (d > y) && x < (c - a) * (y - b) / (d - b) + a) hit = !hit;
+    }
+    return hit;
+  }
   let safeMaxCount = 24;
   let clamped = false;
   let perimeterMm = 0;
@@ -593,7 +634,27 @@ export function compilePatternItem(patternCfg, chipSpec) {
     }
     const src = isMirrored ? unitMirrored : unitScaled;
     const placed = transformPaths(src, { x: px, y: py, rotateDeg: pr, scale: ps });
-    outPaths.push(...placed);
+    // Reserve whole repeated units near lettering. Invert units on a matching field.
+    let target = outPaths;
+    if (mode !== "single" && (windows.length || matching.length)) {
+      const b = polyBBox(placed);
+      const gap = (chipSpec.nozzle_mm || .4) * 1.25;
+      if (windows.some(w => b.minX < w.maxX + gap && b.maxX > w.minX - gap &&
+          b.minY < w.maxY + gap && b.maxY > w.minY - gap &&
+          (inside([px, py], w.ring) || placed.some(p => p.outer.some(pt => inside(pt, w.ring))) ||
+           w.ring.some(([x,y]) => x >= b.minX-gap && x <= b.maxX+gap && y >= b.minY-gap && y <= b.maxY+gap)))) return;
+      if (matching.length) {
+        const samples = [[px, py]];
+        for (const x of [b.minX - gap, b.maxX + gap]) {
+          for (const y of [b.minY - gap, b.maxY + gap]) samples.push([x, y]);
+        }
+        const onFill = samples.map(pt => matching.some(p => inside(pt, p.outer) &&
+          !(p.holes || []).some(h => inside(pt, h))));
+        if (onFill.some(Boolean) && !onFill.every(Boolean)) return;
+        if (onFill[0]) target = inverse;
+      }
+    }
+    target.push(...placed);
     totalGenerated++;
   };
 
@@ -675,7 +736,8 @@ export function compilePatternItem(patternCfg, chipSpec) {
   }
 
   return {
-    layers: outPaths.length ? [{ slot, label: cfg.label || "花纹", paths: outPaths }] : [],
+    layers: [{ slot, label: cfg.label || "花纹", paths: outPaths },
+      { slot: baseSlot, label: "反色花纹", paths: inverse }].filter(lr => lr.paths.length),
     metaInfo: {
       instanceCount: totalGenerated,
       safeMaxCount,
@@ -701,31 +763,36 @@ export function buildKeepoutLayer(keepoutCfg, chipSpec, faceItems, baseSlot, get
     const w = Math.max(10, Math.min(outline === "plaque" ? rMm * 2.1 : rMm * 1.45, Number(keepoutCfg?.widthMm ?? (outline === "plaque" ? 30 : 21))));
     const h = Math.max(5.5, Math.min(rMm * 1.1, Number(keepoutCfg?.heightMm ?? 9.5)));
     paths.push({ outer: makeRoundRectPoly(0, Number(keepoutCfg?.yMm || 0), w, h, h * 0.48, 12), holes: [] });
-  } else if (mode === "circle") {
-    const r = Math.max(4.5, Math.min(rMm * 0.72, Number(keepoutCfg?.radiusMm ?? 9.5)));
-    paths.push({ outer: makeCirclePoly(0, Number(keepoutCfg?.yMm || 0), r, 64), holes: [] });
   } else if (mode === "arch") {
     const w = Math.max(9, Math.min(rMm * 1.35, Number(keepoutCfg?.widthMm ?? 15.5)));
     const h = Math.max(10, Math.min(rMm * 1.35, Number(keepoutCfg?.heightMm ?? 17.0)));
     paths.push(...buildBaseMotifPaths("arch", { widthMm: w, heightMm: h, filled: true }));
-  } else if (mode === "auto") {
-    // Automatically shield every visible QR code (with quiet zone) and foreground text item!
-    for (const it of faceItems || []) {
-      if (it.visible === false || it.type === "pattern") continue;
-      if (it.type !== "qr" && it.type !== "text") continue;
-      const compiled = getCompiledFn ? getCompiledFn(it) : it.layersRaw;
-      const bb = polyBBox(compiled.flatMap((lr) => lr.paths || []));
-      if (!bb || bb.w < 0.5) continue;
-      const cx = (bb.minX + bb.maxX) * 0.5;
-      const cy = (bb.minY + bb.maxY) * 0.5;
-      const p = it.type === "qr" ? Math.max(1.8, pad) : pad;
-      paths.push({
-        outer: makeRoundRectPoly(cx, cy, bb.w + p * 2, bb.h + p * 2, it.type === "qr" ? 1.2 : Math.min(4.2, (bb.h + p * 2) * 0.42), 10),
-        holes: [],
-      });
-    }
   }
-
+  // A decorative window is a minimum. Protect transformed artwork beyond its edges too.
+  const circleY = Number(keepoutCfg?.yMm || 0);
+  let radius = Math.max(4.5, Math.min(rMm * .72, Number(keepoutCfg?.radiusMm ?? 9.5)));
+  for (const it of faceItems || []) {
+    if (it.visible === false || it.type === "pattern") continue;
+    const compiled = getCompiledFn ? getCompiledFn(it) : it.layersRaw;
+    const contours = (compiled || []).flatMap((lr) => lr.paths || []);
+    if (!contours.length) continue;
+    if (mode === "circle" && it.type !== "qr") {
+      for (const path of contours) for (const [x,y] of path.outer) {
+        radius = Math.max(radius, Math.hypot(x, y - circleY) + pad);
+      }
+      continue;
+    }
+    const bb = polyBBox(contours);
+    if (!bb || bb.w < 0.5) continue;
+    const cx = (bb.minX + bb.maxX) * 0.5;
+    const cy = (bb.minY + bb.maxY) * 0.5;
+    const p = it.type === "qr" ? Math.max(4 * (it.meta?.module_mm || .8) * (it.transform?.scale || 1), pad) : pad;
+    paths.push({
+      outer: makeRoundRectPoly(cx, cy, bb.w + p * 2, bb.h + p * 2, it.type === "qr" ? 0 : p, 10),
+      holes: [],
+    });
+  }
+  if (mode === "circle") paths.push({ outer: makeCirclePoly(0, circleY, radius, 144), holes: [] });
   return paths.length ? { slot: baseSlot, label: "留白窗", paths } : null;
 }
 

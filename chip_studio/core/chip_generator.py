@@ -1006,7 +1006,8 @@ def _framed_rim(frame, outer, width, style, count, ring, ring_width, hole, previ
         elif style == "double_ring":
             accents.extend(bar(u+j, .07, .6, width-.6) for j in (-.12,.12))
         elif style == "checker":
-            accents.extend((bar(u-.25,.25,-.45,mid), bar(u+.25,.25,mid,width+.45)))
+            # Leave a printable web instead of joining opposite squares at one vertex.
+            accents.extend((bar(u-.25,.25,-.45,mid-.3), bar(u+.25,.25,mid+.3,width+.45)))
         elif style == "capsules":
             accents.append(bar(u,.34,.6,width-.6).buffer(-.42, quad_segs=q_cap).buffer(.42, quad_segs=q_cap))
         elif style in ("diamonds", "chevrons"):
@@ -1041,7 +1042,9 @@ def _framed_rim(frame, outer, width, style, count, ring, ring_width, hole, previ
     tick = _safe_poly(_safe_inter(_safe_union(ticks), band)) if ticks else None
     if accent is not None:
         try:
-            rim_a_out = band.difference(accent)
+            # Clip both colors against the original cutter. Reusing the clipped
+            # accent leaves near-zero slivers along curved plaque corners.
+            rim_a_out = band.difference(u_acc)
         except Exception:
             rim_a_out = _safe_poly(_safe_diff(band, accent))
     else:
@@ -1165,8 +1168,8 @@ def build_rim_patterns(
                             (-width, mid - height), (-width * 0.22, mid)])
         else:
             step = 360 / count
-            unit = _safe_union([_sector_polygon(r_inner - 0.05, mid, 90 - step / 2, 90),
-                                _sector_polygon(mid, radius + 0.5, 90, 90 + step / 2)])
+            unit = _safe_union([_sector_polygon(r_inner - 0.05, mid-.3, 90 - step / 2, 90),
+                                _sector_polygon(mid+.3, radius + 0.5, 90, 90 + step / 2)])
         for i in range(count):
             angle = (i + (0.5 if phase_shift_half else 0)) * 360 / count
             accents.append(affinity.rotate(unit, angle, origin=(0, 0)))
@@ -1338,19 +1341,37 @@ def build_inner_ring_pattern(
     return ring_geom, safe_r
 
 
-def layers_to_shapely(layers: List[Dict[str, Any]]) -> List[Tuple[int, Polygon | MultiPolygon]]:
+def _strengthen_text(geom, nozzle):
+    # Reject offsets that join separate strokes or close counters.
+    width = 2 * geom.area / max(geom.length, 1e-6)
+    grow = min(nozzle * .14, (nozzle * 1.45 - width) / 2)
+    holes = sorted(len(p.interiors) for p in _iter_polys(geom))
+    while grow >= .01:
+        enlarged = _safe_poly(geom.buffer(grow, resolution=4))
+        if enlarged is not None and sorted(len(p.interiors) for p in _iter_polys(enlarged)) == holes:
+            return enlarged
+        grow /= 2
+    return geom
+
+
+def layers_to_shapely(layers: List[Dict[str, Any]], nozzle=0.0, safe_r=13.0) -> List[Tuple[int, Polygon | MultiPolygon]]:
     """
     Convert frontend serialized graphic layers into [(slot_index, Shapely Polygon/MultiPolygon)].
     Repairs self-intersecting outer/hole rings safely before boolean operations.
     """
     out: List[Tuple[int, Polygon | MultiPolygon]] = []
+    lettering = {}
+    foreground = set()
     if not layers:
         return out
     for layer in layers:
         slot = int(layer.get("slot", 1))
         paths = layer.get("paths") or []
         polys: List[Polygon] = []
-        for p in paths:
+        text = layer.get("cjk") if nozzle else None
+        tracks = text.get("track", []) if text else []
+
+        for index, p in enumerate(paths):
             outer = _clean_ring_pts(p.get("outer") or [], tol=_GEOS_GRID)
             if len(outer) < 3:
                 continue
@@ -1361,6 +1382,14 @@ def layers_to_shapely(layers: List[Dict[str, Any]]) -> List[Tuple[int, Polygon |
                     holes.append(hc)
             try:
                 poly = Polygon(outer, holes)
+                if index < len(tracks) and tracks[index]:
+                    shift = max(-.5, min(.5, tracks[index])) * nozzle * 1.2
+                    if text.get("mode") == "straight":
+                        angle = math.radians(text.get("rotateDeg") or 0)
+                        poly = affinity.translate(poly, shift * math.cos(angle), shift * math.sin(angle))
+                    else:
+                        origin = (text.get("x") or 0, text.get("y") or 0)
+                        poly = affinity.rotate(poly, shift / 10, origin=origin, use_radians=True)
                 if poly.is_valid:
                     fixed = _safe_poly(poly)
                 else:
@@ -1385,7 +1414,34 @@ def layers_to_shapely(layers: List[Dict[str, Any]]) -> List[Tuple[int, Polygon |
         if polys:
             merged = _safe_poly(_safe_union(polys))
             if merged is not None:
+                if text:
+                    lettering[len(out)] = text
+                if layer.get("role") not in ("window", "field", "pattern"):
+                    foreground.add(len(out))
                 out.append((slot, merged))
+    for i, text in lettering.items():
+        slot, g = out[i]
+        mode = text.get("mode")
+        pivot = (text.get("x") or 0, text.get("y") or 0)
+        factor = 1.
+        if nozzle >= .39 and mode == "straight":
+            x, y, right, top = g.bounds
+            factor = max(1., min(1.5, 6.5/(top-y), 24/(right-x)))
+        elif nozzle >= .39 and mode in ("top_arc", "bot_arc") and len(set(text.get("track", []))) <= 3:
+            # Open the arc toward the centre, leaving room for the border.
+            angle = math.radians(text.get("rotateDeg") or 0)
+            r = 13.2 * (text.get("scale") or 1) * (1 if mode == "top_arc" else -1)
+            pivot = (pivot[0]-r*math.sin(angle), pivot[1]+r*math.cos(angle))
+            factor = 1.5
+        zone = Point(0, 0).buffer(safe_r, resolution=48)
+        for fraction in (1., .65, .35, 0.):
+            k = 1 + (factor-1)*fraction
+            candidate = _strengthen_text(affinity.scale(g, k, k, origin=pivot), nozzle)
+            if zone.covers(candidate) and all(candidate.distance(out[j][1]) >= nozzle*.75 for j in foreground if j != i):
+                out[i] = (slot, candidate)
+                break
+            if factor == 1:
+                break
     return out
 
 
@@ -1473,7 +1529,7 @@ def plate_fits(bbox, colors):
 
 
 def cc2_minutes(volume_cm3, swaps, nozzle_mm, layer_height):
-    # Empirical CC2 PLA estimate including top ironing and single-nozzle changes.
+    # Fallback for profiles outside the measured CC2 PLA samples.
     flow = 1.8 if nozzle_mm == 0.2 else 3.4  # effective mm³/s at 0.20 mm
     extrusion = volume_cm3 * 1000 / (60 * flow) * (0.2 / layer_height)
     return round(5 + extrusion + swaps * 1.4)
@@ -1640,7 +1696,7 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False, fast_previ
 
     # Helper to resolve one face's mutually exclusive color polygons
     def _compose_face(raw_layers: List[Dict[str, Any]], mirror_x: bool = False):
-        parsed = layers_to_shapely(raw_layers)
+        parsed = layers_to_shapely(raw_layers, nozzle_mm, safe_r)
         # Keep graphics inside center safe area (minus hole)
         g_bound = seam.buffer(-max(.2, groove_hw if groove_d >= .05 else .2)) if framed else Point(0.0, 0.0).buffer(safe_r + 0.65, resolution=48)
         if framed and hole_boss is not None:
@@ -2049,6 +2105,8 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False, fast_previ
             single_slot_parts[si] = (v, t)
 
     colors = len({palette[si] for si in single_slot_parts})
+    x0, y0, x1, y1 = outer_poly.bounds
+    single_size = [round(x1 - x0, 2), round(y1 - y0, 2)]
     plate_runs, offsets = repeat_plan(outer_poly.bounds, plate_count, colors)
     fits_one = len(offsets) == plate_count
     plate_count = len(offsets)
@@ -2110,10 +2168,21 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False, fast_previ
         est_swaps += 1
 
     print_est = estimate_print_metrics(parts, layer_height=lh)
-    # Approximate waste per color change.
-    flush_waste_g = round(est_swaps * 0.45, 1)
+    # ElegooSlicer 1.5.3.5, 40 mm PLA, flush eco, 1/4 copies, circle/plaque.
+    # Per-layer colour changes scale with inks, not the number of copies.
+    sampled = (nozzle_mm == .4 and abs(lh - .2) < .001 and craft_mode == "flush"
+               and rim_mode == "eco" and cavity_mode == "none" and colors in (2, 3)
+               and cfg.get("outline", "circle") in ("circle", "plaque")
+               and abs(radius - 20) < .01 and abs(total_t - 3) < .01
+               and abs(inlay_d - .8) < .01 and 1 <= plate_count <= 4)
+    if sampled and n_bot_colors == n_top_colors == 3:
+        est_swaps = eco_swaps = (n_bot_layers + n_top_layers) * 2
+    flush_waste_g = round(est_swaps * (.54 if sampled else .45), 1)
     per_chip_waste_g = round(flush_waste_g / max(1, plate_count), 2)
     print_est["estimated_minutes"] = cc2_minutes(print_est["volume_cm3"], est_swaps, nozzle_mm, lh)
+    if sampled:
+        print_est["estimated_minutes"] = round(5 + 1.72 * print_est["volume_cm3"]
+                                               + 1.85 * est_swaps + 5 * (plate_count - 1))
     print_est["swap_count"] = est_swaps
     print_est["eco_swaps"] = eco_swaps
     print_est["full_swaps"] = full_swaps
@@ -2195,6 +2264,8 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False, fast_previ
         "used_slots": used_slots,
         "stats": {
             "triangle_count": int(len(all_t)),
+            "single_size_mm": single_size,
+            "used_colors": list(dict.fromkeys(part_colors.values())),
             "bbox_mm": bbox,
             "bed_size_mm": bed_size,
             "bed_fit": bed_fit,

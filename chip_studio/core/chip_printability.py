@@ -36,6 +36,7 @@ def _get_thresholds(nozzle_mm: float = 0.4) -> Dict[str, float]:
     """Scale real-world FDM thresholds cleanly for 0.4mm (CC2 default) or 0.2mm nozzles."""
     scale = 0.5 if abs(nozzle_mm - 0.2) < 0.05 else 1.0
     return {
+        "nozzle": nozzle_mm,
         "stroke_red": round(0.50 * scale, 2),       # < first-layer width (0.50mm on CC2 0.4)
         "stroke_yellow": round(0.85 * scale, 2),    # < 2 wall lines
         "gap_red": round(0.30 * scale, 2),          # likely fuses shut
@@ -145,7 +146,10 @@ def _check_single_face(
     th: Dict[str, float],
     safe_zone=None,
 ) -> Dict[str, Any]:
-    parsed = layers_to_shapely(raw_layers)
+    # Field fills and knockout masks are intentionally clipped to the chip.
+    # Still check fine detail in repeated motifs, but only foreground can overflow.
+    detail = [lr for lr in raw_layers if lr.get("role") not in ("field", "window")]
+    parsed = layers_to_shapely(detail, th["nozzle"], safe_r)
     checks: List[Dict[str, Any]] = []
     markers: List[Dict[str, Any]] = []
     recommend_arachne = False
@@ -301,8 +305,12 @@ def _check_single_face(
         safe_zone = Point(0.0, 0.0).buffer(safe_r, resolution=48)
     if hole_poly is not None:
         safe_zone = _safe_poly(_safe_diff(safe_zone, hole_poly.buffer(0.8)))
-    if all_union is not None:
-        overflow = _safe_poly(_safe_diff(all_union, safe_zone))
+    foreground = all_union
+    if any(lr.get("role") == "pattern" for lr in detail):
+        fg = layers_to_shapely([lr for lr in detail if lr.get("role") != "pattern"], th["nozzle"], safe_r)
+        foreground = _safe_poly(_safe_union([g for _, g in fg])) if fg else None
+    if foreground is not None:
+        overflow = _safe_poly(_safe_diff(foreground, safe_zone))
         if overflow is not None and overflow.area > 0.25:
             pts = [(float(p.representative_point().x), float(p.representative_point().y)) for p in _iter_polys(overflow)[:4]]
             checks.append({
@@ -326,8 +334,8 @@ def _check_single_face(
     if meta and meta.get("kind") == "qr":
         mod_mm = float(meta.get("module_mm", 0.0))
         raw_slot = meta.get("slot")
-        if raw_slot is None and layers:
-            raw_slot = layers[0].get("slot", 1)
+        if raw_slot is None and detail:
+            raw_slot = detail[0].get("slot", 1)
         qr_slot = int(raw_slot if raw_slot is not None else 1)
         qr_col = palette[min(max(0, qr_slot), len(palette) - 1)]
         contrast = _wcag_contrast(qr_col, base_color)
@@ -446,6 +454,13 @@ def check_chip_printability(spec: Dict[str, Any]) -> Dict[str, Any]:
         "front": front_rep,
         "back": back_rep,
     }
+
+
+def require_printable_layout(report, label=""):
+    for key, face in (("front", "正面"), ("back", "背面")):
+        for check in report[key]["checks"]:
+            if check["level"] == "fail" and check["id"] in ("margin", "qr_size", "qr_contrast"):
+                raise ValueError(f"{label}{face} · {check['title']}，{check['detail']}")
 
 
 def _shapely_to_layer_paths(geom) -> List[Dict[str, Any]]:

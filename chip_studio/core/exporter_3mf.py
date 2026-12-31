@@ -628,6 +628,8 @@ def mesh_to_3mf_bytes(
                     pindex = color_to_idx[norm_col]
                     obj_id = idx + 2  # id="1" reserved for <basematerials>
                     disp_name = _display_part_name(pname)
+                    if (recipe_json or {}).get("language") == "en":
+                        disp_name = disp_name.split(" (")[0]
                     if "sacrificial_wall" in pname:
                         sacrificial_part_ids.add(obj_id)
                     part_entries.append((obj_id, disp_name, pv, pt, pindex))
@@ -639,6 +641,8 @@ def mesh_to_3mf_bytes(
                 for idx, (pname, pv, pt) in enumerate(valid_parts):
                     obj_id = idx + 1
                     disp_name = _display_part_name(pname)
+                    if (recipe_json or {}).get("language") == "en":
+                        disp_name = disp_name.split(" (")[0]
                     if "sacrificial_wall" in pname:
                         sacrificial_part_ids.add(obj_id)
                     part_entries.append((obj_id, disp_name, pv, pt, None))

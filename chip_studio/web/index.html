@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="preconnect" href="https://fastly.jsdelivr.net" crossorigin />
   <link rel="icon" type="image/png" href="./logos/favicon.png?v=1" />
-  <link rel="stylesheet" href="./styles.css?v=46" />
+  <link rel="stylesheet" href="./styles.css?v=50" />
   <script src="./vendor/opentype.min.js?v=1" defer></script>
 </head>
 <body class="landing-mode">
@@ -30,6 +30,7 @@
       <img class="brand-logo" src="./logos/elegoo_en.png?v=1" alt="ELEGOO" />
       <span class="brand-dot" aria-hidden="true"></span>
       <span class="brand-title" id="topbarProjectName">筹码工坊</span>
+      <button id="languageToggle" type="button" translate="no" title="切换至英文">EN</button>
       <button class="topbar-text-btn landing-only hidden" id="btnContinueLast" type="button" title="继续编辑上次的作品">继续上次</button>
     </div>
 
@@ -86,7 +87,6 @@
 
   <!-- Main Workspace (Sketch A: Slim Left Rail + Clean 3D Stage + Single Focused Panel) -->
   <main class="workspace" id="mainWorkspace">
-    <!-- Left Ultra-Slim Category Rail (64px · Icon + Short Label) -->
     <nav class="studio-rail workspace-only" id="studioRail" aria-label="创作分类">
       <button class="rail-btn active" data-rail="inspire" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 5.4L20 10.6l-5.8 2.2L12 18.2l-2.2-5.4L4 10.6l5.8-2.2L12 3z"/></svg>
@@ -550,6 +550,7 @@
       <!-- RAIL 5: TEXT -->
       <section class="step-pane hidden" id="railPaneText">
         <div class="src-pane" id="srcPanelText">
+          <div class="text-choices hidden" id="textChoices" aria-label="本面文字"></div>
           <input class="text-input" id="txtGraphicInput" type="text" placeholder="输入文字、姓名或分值数字" value="MAKER" />
           <div class="font-grid" id="fontPresetGrid"></div>
           <div class="seg-4" id="txtModeBtns">
@@ -576,7 +577,7 @@
             </div>
           </div>
           <div class="row-gap">
-            <button class="btn-secondary flex1 hidden" id="btnUpdateText" type="button">更新选中</button>
+            <button class="btn-primary flex1 hidden" id="btnUpdateText" type="button">更新选中文字</button>
             <button class="btn-primary flex1" id="btnApplyText" type="button">添加到本面</button>
           </div>
           <p class="help-hint">提示：在 3D 筹码上直接双击任意文字，也可原地改字。</p>
@@ -618,8 +619,12 @@
               <button class="pill-btn" data-nozzle="0.2" type="button">0.2mm</button>
             </div>
           </div>
-          <div class="form-row">
-            <label class="field-label" for="printQuantity">单款数量</label>
+          <div id="printScope" class="seg-2-sm hidden">
+            <button type="button" class="pill-btn" id="showSingle">当前款</button>
+            <button type="button" class="pill-btn" id="btnPreviewMixedPlate"><span id="plateQueueCount">混排清单</span></button>
+          </div>
+          <div class="form-row" id="singleQuantity">
+            <label class="field-label" for="printQuantity">打印数量</label>
             <div class="seg-4-sm" id="expCountBtns">
               <input id="printQuantity" type="number" min="1" step="1" inputmode="numeric" value="1" required aria-describedby="platePlan">
               <button class="pill-btn active" data-cnt="1" type="button">1</button>
@@ -630,39 +635,38 @@
           </div>
           <div id="platePlan" class="hidden" aria-live="polite"></div>
           <div class="form-row">
-            <span class="field-label">整套混排</span>
+            <span class="field-label" id="mixHeading">多款打印</span>
             <div class="mix-inline">
               <button class="btn-secondary btn-sm" id="btnAddToPlate" type="button">+ 加入此款</button>
-              <button class="btn-secondary btn-sm" id="openBatchDialog" type="button" title="一键生成整套分值，或粘贴多行名单/编号批量排盘">批量 / 整套</button>
-              <button class="btn-secondary btn-sm" id="btnPreviewMixedPlate" type="button"><span id="plateQueueCount">看混排</span></button>
+              <button class="btn-secondary btn-sm" id="openBatchDialog" type="button">按面值或名单生成</button>
               <button class="link-btn hidden" id="btnClearPlateQueue" type="button">清空</button>
             </div>
           </div>
           <div id="mixList" class="hidden"></div>
           <div id="mixReconcileNote" class="mix-reconcile-note hidden" aria-live="polite"></div>
           <label class="mini-chk hidden" id="mixIncludeTraysWrap"><input type="checkbox" id="chkMixIncludeTrays" checked /> 整套 ZIP 附带配套收纳盒与格位清单</label>
-          <button id="downloadMixZip" class="btn-secondary hidden" type="button">下载全部盘和清单 · ZIP</button>
         </div>
 
         <div class="check-compact hidden" id="checkSummaryBox" role="status">
           <span class="check-dot" id="chkDot"></span>
           <span id="checkSummaryText">图案与排版检查通过，可导出</span>
-          <button class="link-btn hidden" id="btnOptimizeAll" type="button">一键自动修好</button>
+          <button class="link-btn hidden" id="btnOptimizeAll" type="button">优化并复查</button>
         </div>
         <div id="exportWarnings" class="hidden" role="alert"></div>
-        <div id="issueDetails" class="hidden"></div>
+        <details id="printDetails" class="hidden"><summary>打印建议</summary><div id="issueDetails" class="hidden"></div></details>
         <div class="cavity-alert-card hidden" id="cavityAlertCard"></div>
 
+        <div class="done-colors" id="printColorOrder"></div>
         <div class="big-stat-strip">
           <div class="big-stat"><strong id="expTime">--</strong><span>本盘预计耗时</span></div>
-          <div class="big-stat"><strong id="expSwap">--</strong><span>本盘换色次数</span></div>
+          <div class="big-stat"><strong id="expSwap">--</strong><span>本盘预计换色</span></div>
           <div class="big-stat"><strong id="expWeight">--</strong><span>单枚约重</span></div>
         </div>
         <div class="est-note" id="expWasteNote">估算值，以切片软件实际结果为准</div>
 
         <!-- COLLAPSED BY DEFAULT: Advanced Craft & Hardware Cavities -->
         <details class="adv-craft-box" id="advCraftDetails">
-          <summary>高级工艺与内部夹层（已设最优默认）</summary>
+          <summary>高级工艺与内部夹层</summary>
           <div class="adv-craft-body">
             <div class="field-block">
               <div class="field-label">侧面边条结构</div>
@@ -737,6 +741,7 @@
         </div>
 
         <div class="pane-foot col">
+          <button id="downloadMixZip" class="btn-primary full lg hidden" type="button">下载全部盘和清单 · ZIP</button>
           <button class="btn-primary full lg" id="btnDownload3MF" type="button">下载打印文件 (.3MF)</button>
           <div class="sub-export-links">
             <button class="link-btn" id="btnDownloadSTL" type="button">下载 .STL</button>
@@ -797,6 +802,7 @@
       </div>
     </div>
     <div class="modal-foot">
+      <button class="btn-secondary" id="compareDone" type="button">实拍对照</button>
       <button class="btn-secondary" id="btnDoneShowcase" type="button">下载展示图</button>
       <button class="btn-primary" id="btnDoneOk" type="button">完成</button>
     </div>
@@ -819,8 +825,25 @@
     </div>
   </dialog>
 
+  <dialog id="printCompare" class="studio-dialog" aria-labelledby="compareTitle">
+    <header><h2 id="compareTitle">实拍对照</h2><button class="modal-close" aria-label="关闭" type="button">×</button></header>
+    <div class="compare-body">
+      <p id="compareSource"></p>
+      <div class="compare-pair">
+        <figure><img id="compareRef" alt="导出时的设计图"><figcaption>导出时的设计</figcaption></figure>
+        <figure><img id="comparePhoto" alt="请拍摄或选择照片"><figcaption>实物照片</figcaption></figure>
+      </div>
+      <p id="compareTip">从正上方拍一枚，方向与设计图保持一致。对照字孔、断线和串色。照片只在本机显示，关闭后释放。</p>
+      <div class="modal-foot">
+        <button id="compareFlip" type="button" class="btn-secondary">查看背面</button>
+        <button id="compareChoose" type="button" class="btn-primary">拍照或选图</button>
+        <input id="compareInput" type="file" accept="image/*" hidden>
+      </div>
+    </div>
+  </dialog>
   <dialog id="library" class="studio-dialog" aria-labelledby="libraryTitle">
     <header><h2 id="libraryTitle">模板库</h2><button id="shareTemplate" class="btn-secondary" type="button">分享当前设计</button><button class="modal-close" aria-label="关闭" type="button">×</button></header>
+    <button id="compareRecent" type="button" class="link-btn hidden">对照上次单款打印</button>
     <div class="library-tools">
       <input id="librarySearch" type="search" placeholder="搜索名称、图案、配色…" aria-label="搜索模板和项目">
       <div id="libraryGroups"></div>
@@ -853,7 +876,7 @@
   </dialog>
   <dialog id="batchDialog" class="studio-dialog modal-batch" aria-labelledby="batchTitle">
     <header>
-      <h2 id="batchTitle">批量整套排产 · 保底版精准替换</h2>
+      <h2 id="batchTitle">批量制作</h2>
       <div class="head-mini-actions" style="margin-left:auto;margin-right:12px;">
         <button class="btn-secondary btn-sm" id="btnBatchSaveBaseplate" type="button">存为我的底版</button>
       </div>
@@ -868,15 +891,15 @@
         </div>
         <div class="batch-field-selectors">
           <label class="batch-field">
-            <span>正面替换哪一段文字？（保留 Logo / 弧字 / 花纹）</span>
+            <span>正面要改的文字</span>
             <select id="batchTargetFront"></select>
           </label>
           <label class="batch-field">
             <span>背面如何处理？</span>
             <select id="batchBackMode">
-              <option value="keep">保留原背面全部设计（如二维码 / Logo）</option>
-              <option value="sync">同步替换背面已标记字段（保留其他图层）</option>
-              <option value="mirror">背面同步此文字（保留背面其他图层）</option>
+              <option value="keep">背面保持不变</option>
+              <option value="sync">同步背面标记的文字</option>
+              <option value="mirror">背面替换或新增文字</option>
             </select>
           </label>
         </div>
@@ -890,8 +913,7 @@
       <div id="batchSetPane" class="batch-pane">
         <div class="batch-input-row">
           <label class="batch-field flex1"><span>分值列表（不限个数，逗号或空格分隔）</span><input id="batchDenoms" type="text" value="1, 5, 25, 100, 500" /></label>
-          <label class="batch-field" style="width:92px;"><span>每款数量</span><input id="batchSetQty" type="number" min="1" value="20" /></label>
-          <button class="btn-secondary" id="btnParseBatchSet" type="button" style="align-self:flex-end;height:38px;">解析到清单</button>
+          <label class="batch-field" style="width:92px;"><span>每款数量</span><input id="batchSetQty" type="number" required min="1" value="20" /></label>
         </div>
       </div>
 
@@ -905,8 +927,7 @@
         </div>
         <textarea id="batchRosterInput" rows="3" placeholder="粘贴多行名字、桌号或活动编号，例如：&#10;张伟&#10;李娜&#10;王磊&#10;NO.004"></textarea>
         <div class="batch-input-row">
-          <label class="batch-field" style="width:110px;"><span>每项数量</span><input id="batchRosterQty" type="number" min="1" value="1" /></label>
-          <button class="btn-secondary" id="btnParseBatchRoster" type="button" style="align-self:flex-end;height:38px;">解析到清单表</button>
+          <label class="batch-field" style="width:110px;"><span>每项数量</span><input id="batchRosterQty" type="number" required min="1" value="1" /></label>
         </div>
       </div>
 
@@ -925,10 +946,10 @@
               <tr>
                 <th style="width:42px;">#</th>
                 <th>分值 / 文字</th>
-                <th style="width:112px;">配色方案</th>
+                <th style="width:136px;">配色</th>
                 <th style="width:76px;">数量</th>
-                <th style="width:94px;">可读性</th>
-                <th style="width:58px;">操作</th>
+                <th style="width:78px;">字数检查</th>
+                <th style="width:88px;">操作</th>
               </tr>
             </thead>
             <tbody id="batchManifestBody"></tbody>
@@ -947,7 +968,7 @@
 
       <div class="batch-actions" id="batchNormalActions">
         <button class="btn-secondary" id="btnBatchOpenTray" type="button">查看配套收纳盒</button>
-        <button class="btn-primary flex1" id="btnRunBatchManifest" type="button">确认清单并智能分盘</button>
+          <button class="btn-primary flex1" id="btnRunBatchManifest" type="button">自动分盘并预览</button>
       </div>
     </div>
   </dialog>
@@ -1043,6 +1064,6 @@
 
   <div class="toast hidden" id="toastBox"></div>
 
-  <script type="module" src="./app.js?v=65"></script>
+  <script type="module" src="./app.js?v=72"></script>
 </body>
 </html>

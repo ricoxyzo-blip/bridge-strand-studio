@@ -33,6 +33,8 @@ WEB_FILES = [
     "index.html",
     "styles.css",
     "app.js",
+    "i18n.js",
+    "locale_en.js",
     "community.json",
     "backend_client.js",
     "py_worker.js",

@@ -10,6 +10,7 @@ import numpy as np
 
 from core.chip_generator import generate_chip_model, _pack_rows, place_chip, _merge_meshes, plate_fits, cc2_minutes
 from core.mesh_utils import estimate_print_metrics
+from core.chip_printability import check_chip_printability, require_printable_layout
 from core.exporter_3mf import mesh_to_3mf_bytes
 
 
@@ -29,7 +30,10 @@ def mixed_runs(boxes, quantities, colors, gap=4., max_colors=4):
     remaining = list(quantities)
     if any(type(n) is not int or n < 1 for n in remaining):
         raise ValueError("每款数量必须是正整数")
-    cap_colors = max(1, int(max_colors or 4))
+    cap_colors = max(1, min(4, int(max_colors or 4)))
+    for i, inks in enumerate(colors):
+        if len(inks) > cap_colors:
+            raise ValueError(f"第 {i+1} 款单独就需要 {len(inks)} 色，请先合并到 {cap_colors} 色以内")
     runs = []
     while any(remaining):
         counts = {}
@@ -115,12 +119,14 @@ def generate_mixed_plate(
     built: List[Dict[str, Any]] = []
     boxes = []
     cache = {}
-    for sp in specs:
+    for index, sp in enumerate(specs, 1):
         one = {k: v for k, v in sp.items() if k not in ("mix_qty", "mix_name", "sku_id", "tray_label")}
         one["plate_count"] = 1
         one["printer_profile"] = printer_profile
         key = json.dumps(one, sort_keys=True)
         if key not in cache:
+            label = f"第 {index} 款「{str(sp.get('mix_name') or '自定义')[:20]}」"
+            require_printable_layout(check_chip_printability(one), label)
             cache[key] = generate_chip_model(one)
         res = cache[key]
         built.append(res)
@@ -244,7 +250,9 @@ def generate_mixed_plate(
 def export_mix_zip(body):
     """One file per distinct plate (respecting 4-color limit), SKU reconciliation manifest, and optional matched tray boxes."""
     chips = body["chips"]
-    max_colors = int(body.get("max_colors_per_plate") or 4)
+    if body.get("language") == "en":
+        chips = [dict(sp, mix_name=sp.get("mix_name") or f"Design {i}") for i, sp in enumerate(chips, 1)]
+    max_colors = max(1, min(4, int(body.get("max_colors_per_plate") or 4)))
     include_trays = bool(body.get("include_trays", False))
     tray_fit = str((body.get("tray") or {}).get("fit") or "standard")
     tray_color = str((body.get("tray") or {}).get("color") or "#326C65")
@@ -257,7 +265,13 @@ def export_mix_zip(body):
     sku_summary = plan_stats["sku_summary"]
 
     buf = io.BytesIO()
+    english = body.get("language") == "en"
     manifest = [
+        "=== Chip Studio | Print checklist ===",
+        f"ELEGOO CC2 | Up to {max_colors} colors per plate",
+        f"Designs: {len(sku_summary)} | Chips: {sum(s['requested_qty'] for s in sku_summary)} | Plates: {sum(p['repeat'] for p in plans)}",
+        "", "Plate schedule",
+    ] if english else [
         "=== 筹码工坊 · 整套打印与对账清单 ===",
         f"单盘色槽上限：{max_colors} 色（ELEGOO CC2）",
         f"总款式：{len(sku_summary)} 款 · 总枚数：{sum(s['requested_qty'] for s in sku_summary)} 枚 · 共 {sum(p['repeat'] for p in plans)} 盘",
@@ -279,21 +293,22 @@ def export_mix_zip(body):
             archive.writestr(filename, data)
             items_txt = "、".join(f"[{chips[i].get('sku_id') or f'sku_{i+1}'}] {chips[i].get('mix_name','')} × {n}" for i, n in plan["items"])
             cols_txt = ", ".join(res["stats"]["plate_colors"])
-            manifest.append(f"{filename}  |  打印 {plan['repeat']} 次  |  {n_col} 色 ({cols_txt})  |  每盘：{items_txt}")
+            manifest.append(f"{filename} | Print x{plan['repeat']} | {n_col} colors ({cols_txt}) | Per plate: " + items_txt.replace("、", ", ") if english else f"{filename}  |  打印 {plan['repeat']} 次  |  {n_col} 色 ({cols_txt})  |  每盘：{items_txt}")
 
         manifest.append("")
-        manifest.append("【逐款数量对账】")
+        manifest.append("Quantity check" if english else "【逐款数量对账】")
         for s in sku_summary:
             ok_mark = "OK" if s["matched"] else "MISMATCH"
-            manifest.append(f"  - [{s['sku_id']}] {s['name']}: 目标 {s['requested_qty']} 枚 / 排盘合计 {s['planned_qty']} 枚 ({ok_mark})")
+            manifest.append(f"  - [{s['sku_id']}] {s['name']}: requested {s['requested_qty']} / planned {s['planned_qty']} ({ok_mark})" if english else f"  - [{s['sku_id']}] {s['name']}: 目标 {s['requested_qty']} 枚 / 排盘合计 {s['planned_qty']} 枚 ({ok_mark})")
 
         if include_trays:
-            from core.chip_tray import plan_tray_boxes, export_tray
+            from core.chip_tray import plan_tray_boxes, export_tray, english_box_line
             tray_plan = plan_tray_boxes(chips, row_capacity=row_capacity, fit=tray_fit)
             manifest.append("")
-            manifest.append("【配套收纳盒方案】")
-            manifest.append(f"装入总枚数：{tray_plan['loaded_total']} 枚 · 标准格总容量：{tray_plan['nominal_capacity']} 枚 · 共 {len(tray_plan['boxes'])} 个盒")
-            tray_map_lines = [
+            manifest.append("Cases" if english else "【配套收纳盒方案】")
+            summary = f"{tray_plan['loaded_total']} chips | Capacity: {tray_plan['nominal_capacity']} | Boxes: {len(tray_plan['boxes'])}"
+            manifest.append(summary if english else f"装入总枚数：{tray_plan['loaded_total']} 枚 · 标准格总容量：{tray_plan['nominal_capacity']} 枚 · 共 {len(tray_plan['boxes'])} 个盒")
+            tray_map_lines = ["Case and slot guide", summary, f"{row_capacity} chips per row", ""] if english else [
                 "=== 配套收纳盒与格位对照表 ===",
                 f"装入总枚数：{tray_plan['loaded_total']} 枚",
                 f"标准格总容量：{tray_plan['nominal_capacity']} 枚（每排标准 {row_capacity} 枚）",
@@ -325,7 +340,7 @@ def export_mix_zip(body):
                     f"第{r['slot_in_box']}格(刻字 {r['engrave_label']}): {r['display_label']} × {r['qty']}枚"
                     for r in b["rows"]
                 )
-                line = f"盒 {box_idx}（{b['group_label']} · {len(b['rows'])} 排 · 装入 {b['loaded_qty']}/{b['nominal_capacity']} 枚 · 含盖宽 {b['lid_width_mm']}mm）：{rows_desc}"
+                line = english_box_line(b) if english else f"盒 {box_idx}（{b['group_label']} · {len(b['rows'])} 排 · 装入 {b['loaded_qty']}/{b['nominal_capacity']} 枚 · 含盖宽 {b['lid_width_mm']}mm）：{rows_desc}"
                 manifest.append("  " + line)
                 tray_map_lines.append(line)
             archive.writestr("trays/tray-mapping.txt", ("\n".join(tray_map_lines)).encode("utf-8-sig"))

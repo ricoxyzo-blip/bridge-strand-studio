@@ -1,3 +1,4 @@
+import { exportRecipe } from "./i18n.js";
 /**
  * Dual-mode backend adapter for Chip Studio V4.
  * - Local Python server mode (http://127.0.0.1:8770/ -> /api/health returns 200)
@@ -137,7 +138,7 @@ function isFatalPyodideError(msg) {
 
 function ensureWorker() {
   if (worker) return worker;
-  worker = new Worker("./py_worker.js?v=16");
+  worker = new Worker("./py_worker.js?v=19");
   worker.onmessage = (ev) => {
     const msg = ev.data || {};
     if (msg.type === "progress") {
@@ -286,6 +287,10 @@ export async function apiPostBinary(route, body) {
 }
 
 export async function apiDownload(route, body, fallbackName) {
+  if (document.documentElement.lang === "en") body = {
+    ...body, language: "en",
+    recipe_json: exportRecipe(body.recipe_json)
+  };
   if (mode === "server") {
     const res = await fetch(`./api/${route}`, {
       method: "POST",

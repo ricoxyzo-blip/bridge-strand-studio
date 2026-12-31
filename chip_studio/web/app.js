@@ -1,15 +1,16 @@
+import { uiText, exportRecipe } from "./i18n.js";
 /**
  * Chip Studio V4 — Tabletop Felt & Brass 4-Step Multi-Color Chip Generator
  * Clean modular architecture using bundled free fonts, Elegoo PLA swatches,
  * real rendered thumbnails, unified color slots, direct 3D editing with cutaway,
  * 50-step Undo/Redo, drag-anywhere .3MF/image import, and 1080x1080 showcase PNG.
  */
-import { createStudioViewer } from "./webgl_viewer_core.js?v=29";
+import { createStudioViewer } from "./webgl_viewer_core.js?v=31";
 import { BUILTIN_ICONS } from "./icons_library.js?v=5";
 import { EXTRA_ICONS } from "./icons_extra.js?v=24";
 import { qrToVectorPaths } from "./qr_gen.js?v=3";
-import { outlineTextOpentype } from "./font_outline.js?v=1";
-import { renderShowcaseCardPng } from "./showcase_export.js?v=16";
+import { outlineTextOpentype } from "./font_outline.js?v=3";
+import { renderShowcaseCardPng } from "./showcase_export.js?v=17";
 import {
   FIELD_PARTITIONS,
   REPEAT_MODES,
@@ -20,11 +21,12 @@ import {
   compileFieldPartition,
   compilePatternItem,
   buildKeepoutLayer,
+  getInnerHoleInfo,
   loadSavedMotifs,
   saveCustomMotif,
   deleteCustomMotif,
-} from "./pattern_engine.js?v=1";
-import { generateInspirationBatch } from "./inspiration_engine.js?v=1";
+} from "./pattern_engine.js?v=2";
+import { generateInspirationBatch } from "./inspiration_engine.js?v=2";
 import {
   initBackend,
   getBackendMode,
@@ -33,7 +35,7 @@ import {
   apiPostJson,
   apiPostBinary,
   apiDownload,
-} from "./backend_client.js?v=14";
+} from "./backend_client.js?v=17";
 import {
   loadImageToCanvas,
   vectorizeImageData,
@@ -43,7 +45,7 @@ import {
   rgbToHex,
 } from "./vectorizer.js?v=4";
 
-import { editions } from "./editions.js?v=4";
+import { editions, splitCasinoFrame } from "./editions.js?v=6";
 const ALL_ICONS = [...BUILTIN_ICONS, ...EXTRA_ICONS];
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -308,6 +310,7 @@ function ensureFaceExtras(face) {
 }
 
 function loadRecipe(obj) {
+  delete $("#txtGraphicInput").dataset.selection;
   state.spec = { ...state.presets.default_spec, ...obj.spec, printer_profile: "elegoo_cc" };
   const rawFaces = obj.faces || { front: { items: [], selectedId: null }, back: { items: [], selectedId: null } };
   state.faces = {
@@ -322,6 +325,7 @@ function loadRecipe(obj) {
   state.imageSources = {};
   for (const key of ["front", "back"]) {
     const face = state.faces[key];
+    face.items = face.items.flatMap(item => splitCasinoFrame(item, uid));
     const item = face.items.find(it => it.type === "image" && it.meta?.sourcePng);
     const url = item?.meta.sourcePng;
     if (!url?.startsWith("data:image/png;base64,")) continue;
@@ -590,7 +594,14 @@ function compileFaceLayers(faceKey, chipSpec = state.spec, faceOverride = null) 
   fgItems.forEach((it) => {
     if (!(it.layersRaw || []).length) return;
     const comp = getItemCompiled(it, chipSpec);
-    comp.forEach((lr) => layers.push({ slot: Math.max(0, Math.min(maxS, lr.slot | 0)), paths: lr.paths }));
+    comp.forEach((lr, i) => {
+      const layer = { slot: Math.max(0, Math.min(maxS, lr.slot | 0)), paths: lr.paths };
+      if (it.type === "text" && /\p{Script=Han}/u.test(it.meta?.text || "")) {
+        const {x, y, rotateDeg, scale} = it.transform || defaultTf();
+        layer.cjk = {mode: it.meta.mode, x, y, rotateDeg, scale, track: it.layersRaw[i].paths.map(p => p.track || 0)};
+      }
+      layers.push(layer);
+    });
     if (it.type === "qr" && it.meta) {
       qrMeta = {
         ...it.meta,
@@ -600,23 +611,16 @@ function compileFaceLayers(faceKey, chipSpec = state.spec, faceOverride = null) 
     }
   });
 
-  // 2) Keepout Window (base-color quiet zone carved out of patterns & field partitions!)
-  const hasBgDecor = patItems.length > 0 || (face.field && face.field.kind && face.field.kind !== "none");
-  if (hasBgDecor) {
-    const keep = buildKeepoutLayer(face.keepout, chipSpec, fgItems, baseSlot, (it) => getItemCompiled(it, chipSpec));
-    if (keep && keep.paths.length) layers.push({ slot: baseSlot, paths: keep.paths });
-  }
-
-  // 3) Live Pattern items (Motif + Repeat Rule dynamically reflowed for current outline & hole!)
-  patItems.forEach((it) => {
-    const comp = getItemCompiled(it, chipSpec);
-    comp.forEach((lr) => layers.push({ slot: Math.max(0, Math.min(maxS, lr.slot | 0)), paths: lr.paths }));
-  });
-
-  // 4) Field Partition (lowest background layer)
-  if (face.field && face.field.kind && face.field.kind !== "none") {
-    const fLayers = compileFieldPartition(face.field, chipSpec, baseSlot, accentSlot);
-    fLayers.forEach((lr) => layers.push({ slot: Math.max(0, Math.min(maxS, lr.slot | 0)), paths: lr.paths }));
+  if (patItems.length || (face.field?.kind && face.field.kind !== "none")) {
+    const keep = buildKeepoutLayer(face.keepout, chipSpec, fgItems, baseSlot, it => getItemCompiled(it, chipSpec));
+    const field = compileFieldPartition(face.field, chipSpec, baseSlot, accentSlot);
+    if (keep) layers.push({ ...keep, role: "window" });
+    for (const it of patItems) {
+      const { layers: motifs, metaInfo } = compilePatternItem(it.meta.pattern, chipSpec, keep, field);
+      it._lastMetaInfo = metaInfo;
+      for (const lr of motifs) layers.push({ ...lr, role: "pattern" });
+    }
+    for (const lr of field) layers.push({ ...lr, role: "field" });
   }
 
   return { layers, meta: qrMeta };
@@ -679,22 +683,26 @@ async function addTextItem(faceKey, text, mode, opts = {}) {
   if (!txt) return null;
   const fontId = opts.fontId || state.textFontId;
   const isArc = mode === "top_arc" || mode === "bot_arc" || mode === "ring";
-  const wMm = opts.wMm || (isArc ? 19.0 : 18.0);
-  const hMm = opts.hMm || (isArc ? 0.0 : 7.0);
-  const paths = await fetchCrispText(txt, fontId, mode, wMm, hMm, opts.letterSpacing || 0, opts.allowWasmLazy !== false);
+  const prev = opts.updateItem?.meta;
+  const sameMode = prev?.mode === mode;
+  const wMm = opts.wMm ?? (sameMode ? prev.wMm : null) ?? (isArc ? 19.0 : 18.0);
+  const hMm = opts.hMm ?? (sameMode ? prev.hMm : null) ?? (isArc ? 0.0 : 7.0);
+  const letterSpacing = opts.letterSpacing ?? prev?.letterSpacing ?? 0;
+  const paths = await fetchCrispText(txt, fontId, mode, wMm, hMm, letterSpacing, opts.allowWasmLazy !== false);
   if (!paths.length) return null;
   const pal = state.spec.palette;
-  const slot = opts.slot !== undefined ? opts.slot : highContrastSlot(state.spec.slot_map.base ?? 0, pal);
+  const slot = opts.slot ?? opts.updateItem?.layersRaw?.[0]?.slot ?? highContrastSlot(state.spec.slot_map.base ?? 0, pal);
   const fieldRole = opts.fieldRole !== undefined ? opts.fieldRole : (opts.updateItem?.meta?.fieldRole ?? state.txtFieldRole ?? "");
   const item = {
     id: opts.updateItem ? opts.updateItem.id : uid("txt"),
     type: "text",
     label: txt.slice(0, 8),
     layersRaw: [{ slot, label: txt.slice(0, 8), paths }],
-    meta: { kind: "text", text: txt, font: fontId, mode, letterSpacing: opts.letterSpacing || 0, fieldRole },
+    meta: { ...prev, kind: "text", text: txt, font: fontId, mode, wMm, hMm, letterSpacing, fieldRole },
     transform: opts.transform ? { ...defaultTf(), ...opts.transform } : opts.updateItem ? { ...opts.updateItem.transform } : defaultTf(),
     visible: true,
   };
+  if (opts.detached) return item;
   const face = getFace(faceKey);
   if (opts.updateItem) {
     const idx = face.items.findIndex((x) => x.id === opts.updateItem.id);
@@ -735,14 +743,14 @@ function addQrItem(faceKey, text, styleOverride = null, opts = {}) {
     item.id = face.items[exIdx].id;
     // Always keep QR face clean so stacked icons/text can never ruin scannability
     if (!opts.keepOthers && face.items.some((x, idx) => idx !== exIdx && x.visible !== false)) {
-      face.items = [item];
+      face.items = [...face.items.filter(x => x.visible === false && x.type !== "qr"), item];
       replacedOthers = true;
     } else {
       face.items[exIdx] = item;
     }
   } else {
     if (!opts.keepOthers && face.items.some((x) => x.visible !== false)) {
-      face.items = [item];
+      face.items = [...face.items.filter(x => x.visible === false), item];
       replacedOthers = true;
     } else {
       face.items.push(item);
@@ -867,14 +875,13 @@ function updateQrReadabilityUI(qr, fgHex, bgHex, scan = null) {
   }
 }
 
-function autoArrangeFace(faceKey) {
-  const face = getFace(faceKey);
+function autoArrangeFace(faceKey, face = getFace(faceKey), spec = state.spec) {
   const frames = face.items.filter((x) => x.visible !== false && x.meta?.editionFrame);
   for (const fr of frames) fr.transform = editionTransform(state.spec);
-  const vis = face.items.filter((x) => x.visible !== false && x.type !== "pattern" && !x.meta?.editionFrame);
+  const vis = face.items.filter((x) => x.visible !== false && x.type !== "pattern" && !x.meta?.editionFrame && !x.meta?.editionArc);
   if (!vis.length) return;
-  const rMm = (state.spec?.diameter_mm || 40) * 0.5;
-  const rw = state.spec?.rim_width_mm || 4.2;
+  const rMm = (spec?.diameter_mm || 40) * 0.5;
+  const rw = spec?.rim_width_mm || 4.2;
   const safeR = Math.max(8, rMm - rw - 0.9);
 
   if (vis.length === 1) {
@@ -1523,33 +1530,12 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
     const fObj = ensureFaceExtras(face);
     const visItems = fObj.items.filter((x) => x.visible !== false);
     const fgItems = visItems.filter((x) => x.type !== "pattern");
-    const patItems = visItems.filter((x) => x.type === "pattern");
-
-    // Draw background-to-foreground for exact 1:1 parity with 3D boolean priority!
-    if (preview) {
-      const baseSlot = sm.base ?? 0;
-      const accentSlot = highContrastSlot(baseSlot, pal);
-      // 4) Field partition
-      if (fObj.field && fObj.field.kind && fObj.field.kind !== "none") {
-        for (const lr of compileFieldPartition(fObj.field, spec, baseSlot, accentSlot)) {
-          ctx.fillStyle = pal[Math.min(pal.length - 1, lr.slot)] || pal[0];
-          (lr.paths || []).forEach((p) => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
-        }
-      }
-      // 3) Live patterns
-      for (let pi = patItems.length - 1; pi >= 0; pi--) {
-        for (const lr of getItemCompiled(patItems[pi], spec)) {
-          ctx.fillStyle = pal[Math.min(pal.length - 1, lr.slot)] || pal[0];
-          (lr.paths || []).forEach((p) => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
-        }
-      }
-      // 2) Keepout window
-      if (patItems.length > 0 || (fObj.field && fObj.field.kind && fObj.field.kind !== "none")) {
-        const keep = buildKeepoutLayer(fObj.keepout, spec, fgItems, baseSlot, (it) => getItemCompiled(it, spec));
-        if (keep) {
-          ctx.fillStyle = cBase;
-          (keep.paths || []).forEach((p) => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
-        }
+    // Use the same masks and motif positions as the printable model.
+    if (preview && (fgItems.length !== visItems.length || (fObj.field?.kind && fObj.field.kind !== "none"))) {
+      for (const lr of compileFaceLayers(null, spec, fObj).layers.reverse()) {
+        if (!lr.role) continue;
+        ctx.fillStyle = pal[Math.min(pal.length - 1, lr.slot)] || pal[0];
+        lr.paths.forEach(p => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
       }
     }
     // 1) Foreground items
@@ -1601,7 +1587,7 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
     ctx.setLineDash([5, 4]); ctx.strokeStyle = "rgba(226,193,116,0.75)"; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(cx, cy, 12.5 * pxPerMm, 0, Math.PI * 2); ctx.stroke();
     ctx.fillStyle = "rgba(226,193,116,0.88)"; ctx.font = "600 12px 'ChipHarmony', sans-serif";
-    ctx.textAlign = "center"; ctx.fillText("1 元硬币 Ø25mm", cx, cy + 12.5 * pxPerMm + 16);
+    ctx.textAlign = "center"; ctx.fillText(uiText("1 元硬币 Ø25mm"), cx, cy + 12.5 * pxPerMm + 16);
     ctx.restore();
   }
 
@@ -1925,7 +1911,7 @@ function bind2DInteractions() {
 
   // Double-click any text directly on the 3D or 2D chip face to edit in place!
   surface.addEventListener("dblclick", (e) => {
-    if (state.step === 4 || state.stackPreview || state.mixedPlate || !state.faceMatrix) return;
+    if (state.step === 3 || state.step === 4 || state.stackPreview || state.mixedPlate || !state.faceMatrix) return;
     const hitPt = facePointFromEvent(e);
     if (!hitPt) return;
     const { target } = pickFaceItemAt(hitPt.wx, hitPt.wy, getFace());
@@ -1967,6 +1953,7 @@ function alignEditor({ mvp, pitch, dragging }) {
 function ensureViewer3D() {
   if (state.viewer3d) return state.viewer3d;
   state.viewer3d = createStudioViewer($("#canvas3d"), {
+    fitShortSide: true,
     onCameraChange: alignEditor,
     printerProfile: state.spec?.printer_profile || "elegoo_cc",
   });
@@ -1978,8 +1965,9 @@ function ensureViewer3D() {
   surface.addEventListener("pointermove", e => {
     if (tap && Math.hypot(tap[0] - e.clientX, tap[1] - e.clientY) > 4) tap = null;
   });
+  surface.addEventListener("pointercancel", () => { tap = null; });
   surface.addEventListener("pointerup", e => {
-    if (!tap) return;
+    if (!tap || !e.isPrimary || e.button !== 0) return;
     tap = null;
     if (state.step === 3) {
       focusPart(state.viewer3d.pickPart(e));
@@ -1991,8 +1979,9 @@ function ensureViewer3D() {
       if (hitPt) {
         const { target } = pickFaceItemAt(hitPt.wx, hitPt.wy, getFace());
         if (target) {
-          if (state.landingMode) enterWorkspace(target.type === "text" ? "text" : "art");
-          toggleArtworkEditing(target.id);
+          getFace().selectedId = target.id;
+          showItemControls(target);
+          draw2D();
         }
       }
     }
@@ -2027,6 +2016,10 @@ function setStageBusy(busy, text = "正在更新 3D 细节…") {
 
 function uploadMeshesTo3D(meshes, centers = null) {
   ensureViewer3D();
+  if (!state.mixedPlate && !state.stackPreview && !state.editCamera && !state.showBedIn3D &&
+      state.last3dShapeKey !== chipShapeKey(state.spec)) {
+    set3DCam("iso", 0);
+  }
   const thick = state.stats?.body_thickness_mm ?? state.spec?.thickness_mm ?? 3.0;
   state.last3dShapeKey = chipShapeKey(state.spec);
   state.viewer3d.setBedPrinter(state.spec?.printer_profile || "elegoo_cc");
@@ -2061,9 +2054,7 @@ function setStackPreview(on, animate = true) {
     state.viewer3d?.setGridVisible(false);
     state.viewer3d?.setStackCount(8, thick);
     ["#camIsoBtn", "#camFrontBtn", "#camBackBtn"].forEach((s) => $(s)?.classList.remove("active"));
-    const canvas = $("#canvas3d");
-    const aspect = Math.max(1, canvas.clientHeight / Math.max(1, canvas.clientWidth));
-    const dist = aspect * Math.max(frameWidth(state.spec) * 2.45, 92);
+    const dist = Math.max(frameWidth(state.spec) * 2.45, 92);
     state.viewer3d?.animateCameraTo(0.42, 0.36, dist, [0, 0, thick * 3.8], animate ? 340 : 0);
     $("#viewHint").textContent = "8 枚叠放预览 · 拖动欣赏侧面边条层次";
   } else {
@@ -2086,10 +2077,8 @@ function set3DCam(mode, duration = 280) {
     }
     renderStep2UI(); draw2D();
   }
-  const canvas = $("#canvas3d");
-  const aspect = Math.max(1, canvas.clientHeight / canvas.clientWidth);
   const count = state.step !== 4 ? 1 : state.mixedPlate ? state.plateQueue.length : state.spec.plate_count || 1;
-  const dist = aspect * (state.step === 4 && (state.showBedIn3D || count > 1) ? 430 : frameWidth(state.spec) * 1.9);
+  const dist = state.step === 4 && (state.showBedIn3D || count > 1) ? 430 : frameWidth(state.spec) * 1.9;
   const tilt = mode === "iso" ? 1.03 : 1.569;
   state.viewer3d.animateCameraTo(back ? Math.PI : 0, back ? -tilt : tilt, dist, [0, 0, (state.stats?.body_thickness_mm ?? state.spec.thickness_mm) / 2], duration);
   ["#camIsoBtn", "#camFrontBtn", "#camBackBtn"].forEach((s) => $(s).classList.remove("active"));
@@ -2134,7 +2123,9 @@ function showLayout(stats, switching) {
       const b = document.createElement("button");
       b.classList.toggle("active",i===batchIndex);
       const colTxt = state.mixedPlate && mixRuns[i]?.color_count ? ` (${mixRuns[i].color_count}色)` : "";
-      b.textContent = state.mixedPlate ? "方案"+(i+1)+" · "+n+"枚"+colTxt+" × "+batchRepeats[i] : n+" 枚 × "+batchRepeats[i]+" 盘";
+      const last = batchRepeats.slice(0, i+1).reduce((a,b)=>a+b,0);
+      const first = last - batchRepeats[i] + 1;
+      b.textContent = `第 ${first === last ? first : first+"–"+last} 盘 · 每盘 ${n} 枚${colTxt}`;
       b.onclick = () => {
         if (arranging || i===batchIndex) return;
         batchIndex = i;
@@ -2145,7 +2136,7 @@ function showLayout(stats, switching) {
     });
   }
   refreshMixReconcileNote(stats);
-  const label = state.mixedPlate ? "方案 "+(batchIndex+1) : "每盘 "+stats.plate_count+" 枚";
+  const label = state.mixedPlate ? "当前盘 · 打印 "+batchRepeats[batchIndex]+" 次" : "每盘 "+stats.plate_count+" 枚";
   $("#btnDownload3MF").textContent = plates>1 ? "下载"+label+" (.3MF)" : "下载打印文件 (.3MF)";
   $("#btnExportMixedPlate3MF").disabled = !stats.bed_fit;
   $("#btnExportMixedPlate3MF").classList.toggle("hidden", !state.plateQueue.length || state.mixedPlate);
@@ -2201,7 +2192,9 @@ async function regenerateModel(switching = false) {
     updateStatsUI();
     uploadMeshesTo3D(meshes, meta.stats?.chip_centers || null);
     draw2D();
+    return meta.printability;
   } catch (err) {
+    if (seq !== state.genSeq) return;
     // Never show an old stale 3D model masquerading as the new design!
     state.lastGenFailed = true;
     state.previewPending = true;
@@ -2222,9 +2215,22 @@ async function regenerateModel(switching = false) {
 }
 
 /* ---- Stats, Printability & Honest Rim Comparison ---- */
+function chipFootprint(spec, stats) {
+  const shape = spec.outline || "circle";
+  const dims = stats?.single_size_mm;
+  if (dims && (shape !== "circle" || dims[0] !== dims[1])) {
+    return outlines[shape] + " " + dims.map(n => n.toFixed(1)).join(" × ");
+  }
+  return "Ø" + spec.diameter_mm;
+}
+
+function printColors(st) {
+  return [...new Set(st?.used_colors || st?.plate_colors || state.spec.palette)].sort((a, b) => relLum(b) - relLum(a));
+}
+
 function canPolish(fk) {
   return state.printability?.[fk]?.checks?.some((c) => c.fix === "thicken" || c.fix === "clean_islands") &&
-    getFace(fk).items.some((it) => it.visible !== false && (it.type === "image" || it.type === "icon"));
+    getFace(fk).items.some((it) => it.visible !== false && !it.meta?.editionFrame && (it.type === "image" || it.type === "icon"));
 }
 
 function syncMarkerButton() {
@@ -2239,6 +2245,8 @@ function updateStatsUI() {
   const st = state.stats, pr = state.printability;
   if (!st) return;
   const est = st.print_estimate || {};
+  $("#printColorOrder").textContent =
+    "上料顺序  " + printColors(st).map((hex, i) => (i + 1) + " · " + swatchName(hex)).join("　");
   const minTxt = est.estimated_minutes != null ? `${Math.max(1, Math.round(est.estimated_minutes))} 分` : "--";
   $("#expTime").textContent = "约 " + minTxt;
   $("#expSwap").textContent = `${est.swap_count ?? 0} 次`;
@@ -2251,8 +2259,7 @@ function updateStatsUI() {
   }
   const rimTxt = state.spec.rim_mode === "full" ? "燕尾贯穿芯" : "整圈实心芯";
   const edgeTxt = state.spec.edge_profile === "round" ? " · 圆角V槽" : "";
-  const footprint = state.spec.outline && state.spec.outline !== "circle" ?
-    outlines[state.spec.outline] + " " + frameWidth(state.spec).toFixed(1) + " × " + ((state.spec.diameter_mm+3.6)*(state.spec.outline === "bloom" ? 1.14 : 1)).toFixed(1) : state.spec.diameter_mm;
+  const footprint = chipFootprint(state.spec, st);
   $("#stageSpecBadge").textContent = `${footprint} × ${(state.stats?.body_thickness_mm ?? state.spec.thickness_mm).toFixed(1)} mm${edgeTxt} · ${rimTxt}`;
 
   if (pr) {
@@ -2275,21 +2282,8 @@ function updateStatsUI() {
       row.textContent = side + " · " + message;
       details.append(row);
     }
-    const hasThinIssue = ["front", "back"].some((fk) =>
-      (pr[fk]?.checks || []).some((c) => c.level !== "pass" && (c.id === "stroke" || c.id === "gap" || c.id === "island"))
-    );
-    if (hasThinIssue && (state.spec.nozzle_mm || 0.4) > 0.25) {
-      const tipRow = document.createElement("div");
-      tipRow.className = "issue-quick-row";
-      tipRow.innerHTML = `<span>嫌麻烦？有 0.2mm 喷嘴可直接切换：</span><button class="link-btn" id="btnQuickNozzle02" type="button">改用 0.2mm 精细喷嘴</button>`;
-      tipRow.querySelector("#btnQuickNozzle02").onclick = () => {
-        state.spec.nozzle_mm = 0.2;
-        state.spec.layer_height_mm = 0.1;
-        pushHistory(); renderStep4UI(); scheduleRegenerate(40);
-        toast("已切换为 0.2mm 精细喷嘴（层高 0.1mm）");
-      };
-      details.append(tipRow);
-    }
+    const hasChinese = ["front", "back"].some(fk => getFace(fk).items.some(it =>
+      it.visible !== false && it.type === "text" && /\p{Script=Han}/u.test(it.meta?.text || "")));
     details.classList.toggle("hidden", !issues.size);
     const chip = $("#issueChipBtn");
     chip.className = "issue-chip " + pr.status;
@@ -2320,14 +2314,18 @@ function updateStatsUI() {
     $("#checkSummaryText").textContent = blocked ? "无法打印 · 超出打印区" :
       hasQrFail ? "二维码可能扫不出 · 请点右侧修好" :
       pr.status === "pass" ? "可打印 · 图案检查通过" :
-      pr.status === "warn" ? "可打印 · 部分细节偏细" : "建议先一键修复再打印";
+      pr.status === "warn" ? (hasChinese ? "可导出 · 已按喷嘴适配中文" : "可导出 · 有细节建议") : "请先调整标出的问题";
+    $("#printDetails").classList.toggle("hidden", !issues.size);
+    $("#printDetails").open = effStatus === "fail";
+    $("#printDetails summary").textContent = `查看 ${issues.size} 条打印建议`;
     const canFixAny = ["front", "back"].some(canPolish) || hasQrIssue;
-    $("#btnOptimizeAll").textContent = "一键自动修好";
+    $("#btnOptimizeAll").textContent = "优化并复查";
     $("#btnOptimizeAll").classList.toggle("hidden", !canFixAny);
   }
 
   $("#checkSummaryBox").classList.toggle("hidden", !pr);
   if (!pr) {
+    $("#printDetails").classList.add("hidden");
     $("#issueChipBtn").classList.add("hidden");
     $("#issueDetails").classList.add("hidden");
   }
@@ -2518,10 +2516,12 @@ function renderStep2UI() {
         const selected = getSelectedItem();
         const sel = ["icon", "image"].includes(selected?.type) ? selected : face.items.find((x) => x.type === "icon" || x.type === "image");
         if (hasQr) {
+          if (!confirm(uiText("使用图标将替换本面的可见内容，包括二维码。继续吗？"))) return;
           // Never stack an icon over a QR code (destroys scannability); cleanly replace the QR face
-          face.items = [it];
+          face.items = [...face.items.filter(x => x.visible === false), it];
           toast("已替换为新图标（如需保留二维码，请点「翻到背面」放在另一面，Ctrl+Z 可撤销）", 3200);
         } else if (!state.iconStackMode && sel && (sel.type === "icon" || sel.type === "image")) {
+          if (sel.meta?.editionFrame && !confirm(uiText("替换经典外框？独立文字会保留。想保留外框，请取消后选择「叠放」。"))) return;
           it.id = sel.id; it.transform = { ...sel.transform };
           face.items[face.items.indexOf(sel)] = it;
         } else {
@@ -2559,6 +2559,43 @@ function renderStep2UI() {
 
 function renderFaceItemsUI() {
   const face = getFace();
+  const selected = getSelectedItem();
+  const editingText = selected?.type === "text";
+  const choices = $("#textChoices");
+  const texts = face.items.filter(it => it.visible !== false && it.type === "text");
+  choices.classList.toggle("hidden", !texts.length);
+  choices.replaceChildren(...texts.map(it => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "pill-btn" + (it === selected ? " active" : "");
+    const role = it.meta.fieldRole === "denom" ? "面值" : WARP_LABELS[it.meta.mode] || "文字";
+    b.textContent = role + " · " + it.meta.text;
+    b.title = b.textContent;
+    b.onclick = () => {
+      face.selectedId = it.id;
+      renderFaceItemsUI();
+      draw2D();
+      input.select();
+    };
+    return b;
+  }));
+  $("#btnUpdateText").classList.toggle("hidden", !editingText);
+  $("#btnApplyText").classList.toggle("btn-primary", !editingText);
+  $("#btnApplyText").classList.toggle("btn-secondary", editingText);
+  $("#btnApplyText").textContent = editingText ? "另加一段" : "添加到本面";
+  const input = $("#txtGraphicInput");
+  if (input.dataset.selection !== (editingText ? selected.id : "")) {
+    input.dataset.selection = editingText ? selected.id : "";
+    input.value = editingText ? selected.meta.text : "";
+    state.txtFieldRole = editingText ? selected.meta.fieldRole || "" : "";
+    if (editingText) {
+      state.txtMode = selected.meta.mode || "straight";
+      state.textFontId = selected.meta.font || state.textFontId;
+    }
+    $$("#fontPresetGrid [data-fid]").forEach(b => b.classList.toggle("active", b.dataset.fid === state.textFontId));
+    $$("#txtModeBtns [data-tm]").forEach(b => b.classList.toggle("active", b.dataset.tm === state.txtMode));
+    $$("#txtFieldRoleBtns [data-frole]").forEach(b => b.classList.toggle("active", b.dataset.frole === state.txtFieldRole));
+  }
   renderImageControls();
   $("#faceItemsCount").textContent = `本面元素 (${face.items.length})`;
   $("#btnClearFaceQuick").classList.toggle("hidden", face.items.length === 0);
@@ -2708,8 +2745,7 @@ function renderStep3UI() {
       if (role.startsWith("__")) set3DCam(role.slice(2));
       else if (role !== "core" && Math.abs(state.viewer3d.getCamera().pitch) < 0.3) set3DCam("iso");
       if (role === "core") {
-        const aspect = Math.max(1, $("#canvas3d").clientHeight / $("#canvas3d").clientWidth);
-        state.viewer3d.animateCameraTo(0, 0.12, aspect * frameWidth(state.spec) * 1.8, [0, 0, state.spec.thickness_mm / 2], 260);
+        state.viewer3d.animateCameraTo(0, 0.12, frameWidth(state.spec) * 1.8, [0, 0, state.spec.thickness_mm / 2], 260);
       }
       focusPart(role);
     };
@@ -2762,11 +2798,9 @@ function renderFilamentBar() {
   const mixed = state.mixedPlate && state.stats?.plate_colors;
   $(".fb-label").textContent = mixed ? "本盘用色" : "全局配色";
   const pal = mixed || state.spec.palette;
-  strip.innerHTML = pal.map((hex, i) => {
-    const fg = relLum(hex) > 0.45 ? "#1C1F23" : "#FAF8F3";
-    return `<button class="slot-chip" data-slot="${i}" type="button"><span class="slot-chip-dot" style="background:${hex};color:${fg}">${i + 1}</span><span>${swatchName(hex)}</span></button>`;
-  }).join("") + (!mixed && pal.length < 8 ? `<button class="slot-add-btn" id="btnAddSlot" type="button">+ 加颜色</button>` : "");
-
+  strip.innerHTML = pal.map((hex, i) =>
+    `<button class="slot-chip" data-slot="${i}" type="button"><span class="slot-chip-dot" style="background:${hex}"></span><span>${swatchName(hex)}</span></button>`
+  ).join("") + (!mixed && pal.length < 8 ? `<button class="slot-add-btn" id="btnAddSlot" type="button">+ 加颜色</button>` : "");
   strip.querySelectorAll(".slot-chip").forEach((b) => {
     if (mixed) b.disabled = true;
     else b.onclick = (e) => openSwatchPopover(Number(b.dataset.slot), e.currentTarget);
@@ -2839,15 +2873,22 @@ function showExportWarnings(stats) {
     const [w, h] = stats.bbox_mm;
     warnings.push("排版 " + w + " × " + h + " mm 超出可用打印区，请减少数量或分盘。");
   }
-  for (const fk of ["front", "back"]) {
+  for (const fk of state.mixedPlate ? [] : ["front", "back"]) {
     const scan = verifyQrFaceScannable(fk);
     if (scan && !scan.ok) {
       badQrFace = badQrFace || fk;
       warnings.push(`${fk === "front" ? "正面" : "背面"}二维码可能扫不出（${scan.reasons.join("、")}）`);
     }
   }
-  $("#btnDownload3MF").disabled = arranging || stats?.bed_fit === false;
-  $("#btnDownloadSTL").disabled = Boolean(arranging || state.mixedPlate || stats?.bed_fit === false);
+  const clipped = !state.mixedPlate && ["front", "back"].some(fk =>
+    state.printability?.[fk]?.checks?.some(c => c.id === "margin" && c.level === "fail"));
+  if (clipped) warnings.push("图案超出可用区域，请缩小或移动后再导出。");
+  const qrBlocked = !state.mixedPlate && ["front", "back"].some(fk =>
+    state.printability?.[fk]?.checks?.some(c => c.level === "fail" && ["qr_size","qr_contrast"].includes(c.id)));
+  const blocked = arranging || state.lastGenFailed || !stats || stats.bed_fit === false ||
+    clipped || (!state.mixedPlate && !!badQrFace) || qrBlocked;
+  $("#btnDownload3MF").disabled = blocked;
+  $("#btnDownloadSTL").disabled = blocked || state.mixedPlate;
   const box = $("#exportWarnings");
   box.replaceChildren();
   if (warnings.length) {
@@ -2859,11 +2900,9 @@ function showExportWarnings(stats) {
       btn.type = "button";
       btn.className = "link-btn";
       btn.style.marginLeft = "8px";
-      btn.textContent = "一键修好二维码";
+      btn.textContent = "优化并复查二维码";
       btn.onclick = () => {
-        for (const fk of ["front", "back"]) fixQrFaceAuto(fk);
-        pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
-        toast("已自动居中并优化二维码对比度，可放心打印！");
+        $("#btnOptimizeAll").click();
       };
       box.append(btn);
     }
@@ -2897,7 +2936,7 @@ function renderStep4UI() {
   $("#selCraftMode").value = state.spec.craft_mode || "flush";
   const qn = state.plateQueue.length;
   renderMixList();
-  $("#btnClearPlateQueue").classList.toggle("hidden", qn === 0);
+  $("#btnClearPlateQueue").classList.toggle("hidden", !state.mixedPlate || qn === 0);
   $("#btnExportMixedPlate3MF").classList.toggle("hidden", qn === 0 || state.mixedPlate);
 }
 
@@ -2941,8 +2980,10 @@ function enterWorkspace(rail = "inspire") {
   openRail(rail, false);
 }
 
-function openRail(rail, allowToggleCollapse = true) {
+function openRail(rail, fromTab = false) {
+  if (fromTab && $("#studioRail .rail-btn.active")?.dataset.rail === rail) return;
   closeInlineTextEditor();
+  closeInspirationStrip();
   const ws = $("#mainWorkspace");
   if (rail !== "print" && state.step === 4) {
     // Returning from Print Workspace to creative edit
@@ -2957,12 +2998,6 @@ function openRail(rail, allowToggleCollapse = true) {
       set3DCam("iso");
     }
   }
-  if (rail !== "print" && allowToggleCollapse && state.activeRail === rail && !ws.classList.contains("panel-collapsed") && state.step !== 4) {
-    ws.classList.add("panel-collapsed");
-    $$("#studioRail .rail-btn").forEach((b) => b.classList.remove("active"));
-    setTimeout(() => { state.viewer3d?.render(); draw2D(); }, 20);
-    return;
-  }
   ws.classList.remove("panel-collapsed");
   state.landingMode = false;
   document.body.classList.remove("landing-mode");
@@ -2976,7 +3011,7 @@ function openRail(rail, allowToggleCollapse = true) {
     $("#btnTopExport")?.classList.add("hidden");
     state.step = 4;
     if (state.stackPreview && ((state.spec?.plate_count || 1) > 1 || state.mixedPlate)) setStackPreview(false, false);
-    if ((state.spec?.plate_count || 1) > 1 || state.mixedPlate || arranging) {
+    if ((state.spec?.plate_count || 1) > 1 || state.mixedPlate) {
       state.showBedIn3D = true;
       scheduleRegenerate(30);
       set3DCam("iso");
@@ -2990,6 +3025,9 @@ function openRail(rail, allowToggleCollapse = true) {
   }
 
   $("#sidePanelTitle").textContent = RAIL_TITLES[rail] || "编辑";
+  const closeLabel = rail === "print" ? "返回编辑" : "收起侧栏";
+  $("#btnCloseSidePanel").title = closeLabel;
+  $("#btnCloseSidePanel").setAttribute("aria-label", closeLabel);
   $$("#studioRail .rail-btn").forEach((b) => b.classList.toggle("active", b.dataset.rail === rail));
   Object.entries(RAIL_PANE_IDS).forEach(([k, id]) => {
     $(`#${id}`)?.classList.toggle("hidden", k !== rail);
@@ -3006,6 +3044,7 @@ function openRail(rail, allowToggleCollapse = true) {
   if (rail === "text") renderStep2UI();
   if (rail === "color") renderStep3UI();
   if (rail === "print") { renderStep4UI(); updateStatsUI(); }
+  renderFilamentBar();
   setTimeout(() => { state.viewer3d?.render(); draw2D(); }, 20);
 }
 
@@ -3023,10 +3062,6 @@ function showItemControls(item) {
   if (!item) return;
   if (item.type === "text") {
     openRail("text", false);
-    $("#btnUpdateText")?.classList.remove("hidden");
-    $("#txtGraphicInput").value = item.meta.text;
-    state.txtFieldRole = item.meta.fieldRole || "";
-    $$("#txtFieldRoleBtns [data-frole]").forEach((b) => b.classList.toggle("active", b.dataset.frole === state.txtFieldRole));
     return;
   }
   if (item.type === "pattern") {
@@ -3044,7 +3079,7 @@ function showItemControls(item) {
   }
 }
 
-function toggleArtworkEditing(focusItemId = null) {
+function toggleArtworkEditing() {
   closeInlineTextEditor();
   const saved = state.editCamera;
   if (!saved) {
@@ -3053,8 +3088,7 @@ function toggleArtworkEditing(focusItemId = null) {
     const camera = state.viewer3d.getCamera();
     state.editCamera = { ...camera, face: state.activeFace, preset: $("#viewTools .active")?.id };
     const fgFirst = getFace().items.find((x) => x.visible !== false && x.type !== "pattern");
-    if (focusItemId && getFace().items.some((x) => x.id === focusItemId)) getFace().selectedId = focusItemId;
-    else getFace().selectedId ??= fgFirst?.id;
+    getFace().selectedId ??= fgFirst?.id;
     const sel = getSelectedItem();
     if (sel) showItemControls(sel);
     else openRail("art", false);
@@ -3128,7 +3162,7 @@ async function applyTemplate(tplId) {
         front_layers: [{ slot: highContrastSlot(ps.slots.base, ps.colors), paths: fPaths }],
         back_layers: [{ slot: highContrastSlot(ps.slots.base, ps.colors), paths: fPaths }],
       };
-      state.plateQueue.push({ ...sp, mix_name: String(ps.value)+" 分", mix_qty: 1 });
+      state.plateQueue.push({ ...sp, mix_name: String(ps.value) + (document.documentElement.lang === "en" ? " pts" : " 分"), mix_qty: 1 });
     }
     state.spec = structuredClone(state.plateQueue[3]); // Show 100-value black/gold chip in preview
     const txtPaths = await fetchCrispText("100", "narrow", "straight", 18.0, 9.0);
@@ -3149,7 +3183,6 @@ async function applyTemplate(tplId) {
   state.faces.back = { items: [], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } };
   const frontSlot = t.rim === "five_band" ? (state.spec.slot_map.inner_ring ?? 1) : highContrastSlot(state.spec.slot_map.base, state.spec.palette);
   if (t.art && t.denomValue && t.artFrame) {
-    // Split classic denomination edition into fixed ROYAL CLUB frame + editable/replaceable denomination text!
     const makeFrame = () => ({
       ...editionItem(t, state.spec),
       label: "经典外框",
@@ -3157,10 +3190,12 @@ async function applyTemplate(tplId) {
       meta: { kind: "icon", iconId: t.id, editionFrame: true },
     });
     const dH = [0, 10.2, 9.2, 8.2, 7.2][t.denomValue.length] || 7.6;
-    state.faces.front.items.push(makeFrame());
-    await addTextItem("front", t.denomValue, "straight", { fontId: "narrow", slot: 1, fieldRole: "denom", wMm: 16.5, hMm: dH, allowWasmLazy: false });
-    state.faces.back.items.push(makeFrame());
-    await addTextItem("back", t.denomValue, "straight", { fontId: "narrow", slot: 1, fieldRole: "denom", wMm: 16.5, hMm: dH, allowWasmLazy: false });
+    for (const side of ["front", "back"]) {
+      const [border, top, bottom] = splitCasinoFrame(makeFrame(), uid);
+      state.faces[side].items.push(border, top);
+      await addTextItem(side, t.denomValue, "straight", { fontId: "narrow", slot: 1, fieldRole: "denom", wMm: 16.5, hMm: dH, allowWasmLazy: false });
+      state.faces[side].items.push(bottom);
+    }
   } else if (t.art) {
     state.faces.front.items.push(editionItem(t,state.spec));
     state.faces.back.items.push(editionItem(t,state.spec));
@@ -3173,7 +3208,7 @@ async function applyTemplate(tplId) {
     const caption = await addTextItem("front", t.text, "straight", { fontId: "harmony", wMm: 22.0, allowWasmLazy: false });
     if (caption) caption.meta.templateCaption = true;
   }
-  if (state.faces.front.items.filter((x) => !x.meta?.editionFrame).length > 1) autoArrangeFace("front");
+  if (!t.artFrame && state.faces.front.items.length > 1) autoArrangeFace("front");
   if (t.backQr) addQrItem("back", "https://elegoo.com", "square");
   else if (t.backText) await addTextItem("back", t.backText, "straight", { fontId: "harmony", wMm: 22.0, allowWasmLazy: false });
   else if (t.backIcon) {
@@ -3489,13 +3524,20 @@ async function handleFileDrop(file) {
 /* ---- Export + Showcase Card + Mixed Plate ---- */
 function updateMixLabels() {
   const total = state.plateQueue.reduce((sum,sp)=>sum+(sp.mix_qty || 1),0);
-  $("#plateQueueCount").textContent = total ? "混排 "+total+" 枚" : "看混排";
+  $("#sidePanel").classList.toggle("mixed-view", state.mixedPlate);
+  $("#printScope").classList.toggle("hidden", !total);
+  $("#showSingle").classList.toggle("active", !state.mixedPlate);
+  $("#btnPreviewMixedPlate").classList.toggle("active", state.mixedPlate);
+  $("#plateQueueCount").textContent = "混排 · "+total+" 枚";
+  $("#mixHeading").textContent = state.mixedPlate ? "各款总数" : "多款打印";
+  $("#mixList").classList.toggle("hidden", !state.mixedPlate || !total);
+  $("#btnClearPlateQueue").classList.toggle("hidden", !state.mixedPlate || !total);
   const active = state.mixedPlate ? new Map(mixRuns[batchIndex]?.items) : null;
   $$("#mixList span").forEach((el,i)=>{
     const sp = state.plateQueue[i];
     if (!sp) return;
     const desc = sp.mix_name || outlines[sp.outline || "circle"]+" "+sp.diameter_mm+"mm";
-    el.textContent = (i+1)+". "+desc+(active ? " · 本盘 "+(active.get(i)||0) : "");
+    el.textContent = desc+(active ? (active.has(i) ? " · 本盘 "+active.get(i)+" 枚" : " · 其他盘") : "");
     el.title = el.textContent;
   });
 }
@@ -3543,21 +3585,20 @@ function renderMixList() {
   list.scrollTop = scroll;
   updateMixLabels();
 }
-function mixedChips() {
+function mixedChips(queue = state.plateQueue) {
   const { nozzle_mm, layer_height_mm, back_plate_type } = state.spec;
-  return state.plateQueue.map(sp => ({ ...sp, nozzle_mm, layer_height_mm, back_plate_type, printer_profile: "elegoo_cc" }));
+  return queue.map(sp => ({ ...sp, nozzle_mm, layer_height_mm, back_plate_type, printer_profile: "elegoo_cc" }));
 }
-async function previewMixedPlate(switching = false) {
-  if (!state.plateQueue.length) return toast("请先点「+ 加入这枚」");
+async function previewMixedPlate(switching = false, proposed = null) {
+  const queue = proposed || state.plateQueue;
+  if (!queue.length) return toast("请先点「+ 加入这枚」");
   if (state.stackPreview) setStackPreview(false, false);
   startLayout();
   clearTimeout(state.regenTimer);
   const seq = ++state.genSeq;
-  state.showBedIn3D = true;
-  $("#toggleBedBtn").classList.add("active");
   $("#pipSpinner").classList.remove("hidden");
   try {
-    const buf = await apiPostBinary("generate-plate", { chips: switching ? selectedChips() : mixedChips(), printer_profile: state.spec.printer_profile });
+    const buf = await apiPostBinary("generate-plate", { chips: switching ? selectedChips() : mixedChips(queue), printer_profile: state.spec.printer_profile });
     const dv = new DataView(buf);
     const jsonLen = dv.getUint32(0, true);
     const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, jsonLen)));
@@ -3569,8 +3610,15 @@ async function previewMixedPlate(switching = false) {
       if (p.tris > 0) meshes.push({ name: p.name, color: p.color, buffer: partBuf });
     }
     if (state.step !== 4 || state.genSeq !== seq) return;
+    if (proposed) {
+      state.plateQueue = proposed;
+      pushHistory();
+    }
+    state.lastGenFailed = false;
+    state.showBedIn3D = true;
     state.mixedPlate = true;
     state.stats = meta.stats;
+    if (proposed) renderStep4UI();
     state.last3dMeshes = meshes;
     state.printability = null;
     showLayout(meta.stats, switching);
@@ -3579,11 +3627,27 @@ async function previewMixedPlate(switching = false) {
     const n = meta.stats.plate_count;
     set3DCam("iso");
     toast(`当前盘共 ${n} 枚`);
-  } catch (err) { toast(friendlyError(err, "整盘预览失败"), 3200); }
+    return true;
+  } catch (err) {
+    if (seq !== state.genSeq) return false;
+    const message = friendlyError(err, "整盘预览失败");
+    if (proposed) {
+      if (state.mixedPlate) await previewMixedPlate();
+      else scheduleRegenerate(0);
+      throw new Error(message);
+    }
+    arranging = false;
+    state.lastGenFailed = true;
+    state.viewer3d?.setMeshesVisible(false);
+    $("#platePlan").classList.remove("hidden");
+    $("#platePlan").textContent = message;
+    toast(message, 4200);
+    return false;
+  }
   finally { if (seq === state.genSeq) $("#pipSpinner").classList.add("hidden"); }
 }
 
-function captureThumbnailPngB64() {
+function captureThumbnailPngB64(side = "front") {
   try {
     const off = document.createElement("canvas");
     off.width = 512; off.height = 512;
@@ -3596,7 +3660,7 @@ function captureThumbnailPngB64() {
     ctx.fillRect(0, 0, 512, 512);
     const chip = document.createElement("canvas");
     chip.width = 512; chip.height = 512;
-    drawChipOnCanvas(chip, "front", 512);
+    drawChipOnCanvas(chip, side, 512);
     ctx.save();
     ctx.shadowColor = "rgba(0,0,0,0.20)";
     ctx.shadowBlur = 24;
@@ -3608,7 +3672,7 @@ function captureThumbnailPngB64() {
 }
 
 async function exportShowcasePng() {
-  const uniqueCols = [...new Set(state.spec.palette)].sort((a, b) => relLum(b) - relLum(a));
+  const uniqueCols = printColors(state.stats);
   const rimTxt = state.spec.rim_mode === "full" ? "燕尾贯穿芯" : "整圈实心芯";
   let shareUrl = "https://ricoxyzo-blip.github.io/bridge-strand-studio/chip/";
   try {
@@ -3617,8 +3681,8 @@ async function exportShowcasePng() {
   } catch {}
   const url = renderShowcaseCardPng({
     drawFaceFn: (cvs, fk, sz) => drawChipOnCanvas(cvs, fk, sz),
-    title: state.faces.front.items.find((x) => x.type === "text")?.label || "自定义多色筹码",
-    subtitle: `${state.spec.diameter_mm} × ${(state.stats?.body_thickness_mm ?? state.spec.thickness_mm).toFixed(1)} mm · ${rimTxt} · ELEGOO CC2`,
+    title: state.faces.front.items.find((x) => x.type === "text" && !x.meta?.editionArc)?.label || "自定义多色筹码",
+    subtitle: `${chipFootprint(state.spec, state.stats)} × ${(state.stats?.body_thickness_mm ?? state.spec.thickness_mm).toFixed(1)} mm · ${rimTxt} · ELEGOO CC2`,
     colors: uniqueCols,
     colorNames: uniqueCols.map(swatchName),
     shareUrl,
@@ -3629,36 +3693,87 @@ async function exportShowcasePng() {
 }
 
 function plateFilename(name) {
+  if (!state.mixedPlate && state.spec.outline && state.spec.outline !== "circle" && state.stats?.single_size_mm) {
+    name = name.replace(/^chip_[\d.]+mm_/, "chip_" + state.stats.single_size_mm.join("x") + "mm_");
+  }
   if (batchRepeats[batchIndex]>1) return "repeat_"+batchRepeats[batchIndex]+"_"+name;
   return batchSizes.length>1 ? "plate_"+(batchIndex+1)+"_of_"+batchSizes.length+"_"+name : name;
 }
+let recentPrint = null;
+function rememberPrint(record) {
+  recentPrint = record;
+  database().then(db => {
+    const tx = db.transaction("recipes", "readwrite");
+    tx.onabort = () => toast("对照图仅在本次打开期间可用");
+    tx.objectStore("recipes").put(record, "last-print");
+  }).catch(() => toast("对照图仅在本次打开期间可用"));
+}
+
+function bindPrintCompare() {
+  const dlg = $("#printCompare"), input = $("#compareInput"), photo = $("#comparePhoto");
+  let side, url;
+  function showSide(next) {
+    side = next;
+    $("#compareRef").src = recentPrint[side];
+    $("#compareFlip").textContent = side === "front" ? "查看背面" : "查看正面";
+  }
+  $("#compareDone").onclick = $("#compareRecent").onclick = () => {
+    if (!recentPrint) return;
+    $("#compareSource").textContent = recentPrint.name + " · " + recentPrint.date;
+    showSide("front");
+    dlg.showModal();
+  };
+  $("#compareFlip").onclick = () => showSide(side === "front" ? "back" : "front");
+  $("#compareChoose").onclick = () => input.click();
+  function clear() {
+    if (url) URL.revokeObjectURL(url);
+    url = null;
+    input.value = "";
+    photo.removeAttribute("src");
+  }
+  input.onchange = () => {
+    const file = input.files[0];
+    if (!file) return;
+    clear();
+    url = URL.createObjectURL(file);
+    photo.src = url;
+  };
+  photo.onerror = () => { clear(); photo.alt = "无法读取，请换一张照片"; };
+  dlg.onclose = clear;
+}
+
 async function download3MF() {
   if (arranging) return;
   if (state.mixedPlate) return $("#btnExportMixedPlate3MF").click();
   toast("正在打包打印文件...");
   try {
+    const st = state.stats;
     const thumbB64 = captureThumbnailPngB64();
+    const back = captureThumbnailPngB64("back");
     const payload = {
       ...buildPayloadSpec(), plate_count: state.stats.plate_count,
       thumbnail_png_b64: thumbB64,
       recipe_json: { ...designRecipe(), spec: { ...state.spec, plate_count: state.stats.plate_count }, plateQueue: [] },
     };
+    const seq = state.genSeq;
     const { blob, filename: fname } = await apiDownload("export/3mf", payload, "chip.3mf");
+    if (seq !== state.genSeq) return toast("设计已变化，请重新导出当前版本");
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = plateFilename(fname); a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     // Open Artisanal Print Spec Card Dialog
     const thumbImg = $("#doneThumbImg");
     if (thumbImg && thumbB64) thumbImg.src = thumbB64;
-    const st = state.stats || {};
     const est = st.print_estimate || {};
-    const thick = (st.body_thickness_mm ?? state.spec.thickness_mm ?? 3.0).toFixed(1);
-    const rimTxt = state.spec.rim_mode === "full" ? "燕尾贯穿芯" : "整圈实心芯";
+    const thick = (st.body_thickness_mm ?? payload.thickness_mm ?? 3.0).toFixed(1);
+    const rimTxt = payload.rim_mode === "full" ? "燕尾贯穿芯" : "整圈实心芯";
     const minTxt = est.estimated_minutes != null ? `约 ${Math.max(1, Math.round(est.estimated_minutes))} 分钟` : "--";
     const wtTxt = est.single_chip_g != null ? `约 ${est.single_chip_g} g/枚` : "";
-    $("#doneSpecMeta").innerHTML = `<strong>${state.spec.diameter_mm} × ${thick} mm · ${rimTxt}</strong><div>${minTxt}${wtTxt ? ` · ${wtTxt}` : ""}</div>`;
-    $("#doneFileName").textContent = plateFilename(fname);
+    $("#doneSpecMeta").innerHTML = `<strong>${chipFootprint(payload, st)} × ${thick} mm · ${rimTxt}</strong><div>${minTxt}${wtTxt ? ` · ${wtTxt}` : ""}</div>`;
+    $("#doneFileName").textContent = a.download;
+    $("#compareDone").hidden = !thumbB64 || !back;
+    if (thumbB64 && back) rememberPrint({ name: a.download, date: new Date().toLocaleString(), front: thumbB64, back });
     $("#doneWarning").textContent = $("#exportWarnings").textContent;
-    const orderedColors = [...new Set(state.spec.palette)].sort((a, b) => relLum(b) - relLum(a));
+    const orderedColors = printColors(st);
     $("#doneColorsRow").innerHTML = orderedColors.map((c, idx) => `<span class="vec-swatch-chip"><i style="background:${c}"></i><span>${idx + 1}. ${swatchName(c)}</span></span>`).join("");
     const pauseCard = $("#donePauseCard");
     if (pauseCard) {
@@ -3689,6 +3804,7 @@ async function downloadSTL() {
 
 /* ---- Events ---- */
 function bindEvents() {
+  bindPrintCompare();
   bindLibrary();
   bindTray();
   bindBatchDialog();
@@ -3701,6 +3817,8 @@ function bindEvents() {
   }
   $$("#studioRail .rail-btn").forEach((b) => b.onclick = () => openRail(b.dataset.rail, true));
   $("#btnCloseSidePanel").onclick = () => {
+    if (state.step === 4) return openRail(state.lastEditRail || "inspire");
+    if (state.editCamera) toggleArtworkEditing();
     $("#mainWorkspace").classList.add("panel-collapsed");
     $$("#studioRail .rail-btn").forEach((b) => b.classList.remove("active"));
     setTimeout(() => { state.viewer3d?.render(); draw2D(); }, 20);
@@ -3770,6 +3888,7 @@ function bindEvents() {
   $("#btnCoinRef").onclick = () => { state.showCoinRef = !state.showCoinRef; $("#btnCoinRef").classList.toggle("active", state.showCoinRef); draw2D(); };
   $("#issueChipBtn").onclick = () => {
     if (state.step !== 4) gotoStep(4);
+    $("#printDetails").open = true;
     if (!syncMarkerButton()) return $("#issueDetails").scrollIntoView({ block: "nearest" });
     state.showMarkers = !state.showMarkers;
     if (state.showMarkers) {
@@ -3792,10 +3911,8 @@ function bindEvents() {
     setTimeout(() => btn.classList.remove("flipping"), 440);
     state.activeFace = targetBack ? "back" : "front";
     renderStep2UI(); draw2D();
-    const canvas = $("#canvas3d");
-    const aspect = Math.max(1, canvas.clientHeight / Math.max(1, canvas.clientWidth));
     const count = state.step !== 4 ? 1 : state.mixedPlate ? state.plateQueue.length : state.spec.plate_count || 1;
-    const dist = aspect * (state.step === 4 && (state.showBedIn3D || count > 1) ? 430 : frameWidth(state.spec) * 1.9);
+    const dist = state.step === 4 && (state.showBedIn3D || count > 1) ? 430 : frameWidth(state.spec) * 1.9;
     const thick = state.stats?.body_thickness_mm ?? state.spec.thickness_mm ?? 3.0;
     state.viewer3d?.animateCoinFlip(targetBack, dist, [0, 0, thick / 2], 440);
     ["#camIsoBtn", "#camFrontBtn", "#camBackBtn", "#stackViewBtn"].forEach((s) => $(s)?.classList.remove("active"));
@@ -4051,19 +4168,24 @@ function bindEvents() {
   });
   $("#btnApplyText").onclick = async () => {
     const face = getFace(state.activeFace);
+    const text = $("#txtGraphicInput").value.trim();
+    if (!text) return toast("请先输入文字");
     const hadQr = face.items.some((x) => x.visible !== false && x.type === "qr");
     const hadItems = !hadQr && face.items.some((x) => x.visible !== false && x.type !== "pattern");
+    if (hadQr && !confirm(uiText("添加文字将替换本面的二维码，继续吗？"))) return;
+    const added = await addTextItem(state.activeFace, text, state.txtMode);
+    if (!added) return toast("没有生成可用文字，原图案已保留");
     if (hadQr) {
-      face.items = face.items.filter((x) => x.type === "pattern");
+      face.items = face.items.filter((x) => x.type !== "qr" || x.visible === false);
       toast("已替换为文字（二维码建议放到另一面以免遮挡，Ctrl+Z 可撤销）", 3200);
     }
-    const added = await addTextItem(state.activeFace, $("#txtGraphicInput").value, state.txtMode);
     if (added && hadItems && !state.iconStackMode && state.txtMode === "straight") {
       autoArrangeFace(state.activeFace);
     }
     pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
   };
   $("#btnUpdateText").onclick = async () => {
+    if (!$("#txtGraphicInput").value.trim()) return toast("请先输入文字");
     const sel = getSelectedItem();
     if (sel?.type === "text") { await addTextItem(state.activeFace, $("#txtGraphicInput").value, state.txtMode, { updateItem: sel }); pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40); }
   };
@@ -4076,6 +4198,8 @@ function bindEvents() {
     }
   });
   $("#btnApplyQr").onclick = () => {
+    if (getFace().items.some(x => x.visible !== false && x.type !== "qr") &&
+        !confirm(uiText("为保证扫码，二维码将替换本面的可见图案和文字。继续吗？"))) return;
     try {
       const { replacedOthers, scan } = addQrItem(state.activeFace, $("#qrTextInput").value);
       pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
@@ -4139,16 +4263,18 @@ function bindEvents() {
   $$("#backPlateBtns .pill-btn").forEach((b) => b.onclick = () => { state.spec.back_plate_type = b.dataset.plate; state.viewer3d?.setBackPlateType(state.spec.back_plate_type); pushHistory(); renderStep4UI(); scheduleRegenerate(50); });
   $("#selCraftMode").onchange = (e) => { state.spec.craft_mode = e.target.value; pushHistory(); scheduleRegenerate(50); };
 
-  $("#btnAddToPlate").onclick = () => {
-    const name = currentProject?.name || CATALOG.find(t=>t.id===state.activeTemplate)?.name || getFace("front").items[0]?.label || "自定义";
-    state.plateQueue.push({ ...structuredClone(buildPayloadSpec()), plate_count: 1,
+  $("#btnAddToPlate").onclick = async () => {
+    if (arranging) return toast("请等排盘检查完成");
+    if (!state.mixedPlate && $("#btnDownload3MF").disabled) return toast("请先处理打印页标出的问题");
+    const name = currentProject?.name || uiText(CATALOG.find(t=>t.id===state.activeTemplate)?.name || getFace("front").items[0]?.label || "自定义");
+    const next = { ...structuredClone(buildPayloadSpec()), plate_count: 1,
       sku_id: uid("sku"), tray_label: name.slice(0, 12),
-      mix_qty: state.spec.plate_count || 1, mix_name: name });
-    pushHistory();
-    renderStep4UI();
-    $("#mixList").scrollTop = $("#mixList").scrollHeight;
-    previewMixedPlate();
+      mix_qty: state.spec.plate_count || 1, mix_name: name };
+    try {
+      if (await previewMixedPlate(false, [...state.plateQueue, next])) $("#mixList").scrollTop = $("#mixList").scrollHeight;
+    } catch (err) { toast(err.message, 4200); }
   };
+  $("#chkMixIncludeTrays").onchange = () => refreshMixReconcileNote(state.stats);
   $("#downloadMixZip").onclick = async () => {
     const btn = $("#downloadMixZip");
     btn.disabled = true;
@@ -4171,7 +4297,8 @@ function bindEvents() {
     finally { btn.disabled = arranging; btn.textContent = "下载全部盘和清单 · ZIP"; }
   };
   $("#btnClearPlateQueue").onclick = () => { state.plateQueue = []; state.mixedPlate = false; state.showBedIn3D = state.spec.plate_count > 1; set3DCam("iso"); pushHistory(); scheduleRegenerate(0); renderStep4UI(); toast("已清空混排"); };
-  $("#btnPreviewMixedPlate").onclick = () => previewMixedPlate();
+  $("#showSingle").onclick = () => { if (state.mixedPlate) setQuantity(state.spec.plate_count || 1, 0); };
+  $("#btnPreviewMixedPlate").onclick = () => { if (!state.mixedPlate) previewMixedPlate(); };
   $("#btnExportMixedPlate3MF").onclick = async () => {
     try {
       if (!state.mixedPlate) {
@@ -4200,7 +4327,7 @@ function bindEvents() {
       const edits = [];
       for (const fk of ["front", "back"].filter(canPolish)) {
         for (const it of getFace(fk).items) {
-          if (it.visible === false || (it.type !== "image" && it.type !== "icon")) continue;
+          if (it.visible === false || it.meta?.editionFrame || (it.type !== "image" && it.type !== "icon")) continue;
           const scale = it.transform?.scale || 1;
           const scaled = it.layersRaw.map(lr => ({ slot: lr.slot, paths: transformPaths(lr.paths, { scale }) }));
           const d = await apiPostJson("autofix", { face: fk, fix_type: "smart_item", layers: scaled, spec: buildPayloadSpec() });
@@ -4210,9 +4337,14 @@ function bindEvents() {
         }
       }
       for (const [it, layers] of edits) { it.layersRaw = layers; fixedAny = true; }
-      if (!fixedAny) return toast("当前图案已是最优状态，如仍偏细可改用 0.2mm 喷嘴。");
-      pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
-      toast("已一键自动优化图案与二维码（Ctrl+Z 可撤销）");
+      if (!fixedAny) return toast("没有可自动调整的项目，请按检查结果手动调整。");
+      pushHistory(); renderFaceItemsUI(); draw2D();
+      clearTimeout(state.regenTimer);
+      const report = await regenerateModel();
+      if (!report) return;
+      const remaining = ["front", "back"].some(fk => verifyQrFaceScannable(fk)?.ok === false);
+      toast(report.status === "pass" && !remaining ? "复查通过（Ctrl+Z 可撤销）" :
+        "复查仍有问题，请查看下方详情（Ctrl+Z 可撤销）");
     } catch (err) { toast(friendlyError(err, "自动修复失败，已保留原图"), 3200); }
   };
   $("#btnDownload3MF").onclick = download3MF;
@@ -4524,7 +4656,7 @@ function bindSharing() {
   };
   $("#btnSharePostcard").onclick = () => exportShowcasePng();
   $("#btnShareFile").onclick = () => {
-    const recipe = designRecipe();
+    const recipe = exportRecipe(designRecipe());
     const blob = new Blob([JSON.stringify(recipe)], { type: "application/json;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -4579,16 +4711,20 @@ async function refreshMixReconcileNote(stats) {
   const reqTotal = state.plateQueue.reduce((s, sp) => s + Math.max(1, Number(sp.mix_qty || 1)), 0);
   const skuSum = stats?.sku_summary || [];
   const plannedTotal = skuSum.length ? skuSum.reduce((s, x) => s + x.planned_qty, 0) : reqTotal;
-  const maxCol = Math.max(1, ...(stats?.mix_runs || []).map((r) => r.color_count || 1));
-  const okTxt = stats?.reconciled !== false && plannedTotal === reqTotal ? "数量已 100% 对账一致" : "请重新点击看混排核对数量";
   note.classList.remove("hidden");
-  note.textContent = `整套对账：${state.plateQueue.length} 款 · 共 ${plannedTotal} 枚 · 每盘最多 ${maxCol} 色（${okTxt}）`;
+  if (stats?.reconciled === false || plannedTotal !== reqTotal) {
+    note.textContent = `需要 ${reqTotal} 枚，实际排入 ${plannedTotal} 枚，请核对数量`;
+    return;
+  }
+  note.textContent = `共 ${state.plateQueue.length} 款 · ${plannedTotal} 枚已排好`;
+  if (!$("#chkMixIncludeTrays").checked) return;
+  const seq = state.genSeq;
   try {
     const plan = await apiPostJson("plan-tray", { chips: mixedChips(), capacity: state.tray.capacity || 20, fit: state.tray.fit || "standard" });
+    if (seq !== state.genSeq || !$("#chkMixIncludeTrays").checked) return;
     state.trayPlanCache = plan;
     if (!state.mixedPlate || !state.plateQueue.length) return;
-    const splitTxt = plan.boxes.map((b) => `${b.row_count}排`).join("+");
-    note.textContent = `整套对账：${state.plateQueue.length} 款 · 共 ${plannedTotal} 枚 · 单盘上限 ${maxCol} 色 · 配套收纳：装入 ${plan.loaded_total} 枚 / 标准容量 ${plan.nominal_capacity} 枚（共 ${plan.box_count} 盒：${splitTxt}）`;
+    note.textContent += ` · 配 ${plan.box_count} 个收纳盒`;
   } catch {}
 }
 
@@ -4719,12 +4855,17 @@ function bindLibrary() {
     }
     grid.scrollTop = 0;
     $("#shareTemplate").hidden = projects;
+    $("#compareRecent").classList.toggle("hidden", !projects || !recentPrint);
     note.textContent = !projects && filter === "工坊案例" ? "精选双面成品案例 · 套用后可自由修改并分享给好友。" : projects ? "项目仅保存在此浏览器和当前网址下。清理网站数据前请导出 3MF 备份。" :
       "选中模板会替换正反面，可撤销。保留自己的图案请使用「只换边框」。";
   }
 
   async function openLibrary(mine) {
     projects = mine;
+    if (mine && !recentPrint) {
+      const saved = await projectData("recipes", "last-print").catch(() => null);
+      recentPrint ??= saved;
+    }
     search.value = "";
     filter = "全部";
     $("#libraryTitle").textContent = mine ? "我的项目" : "模板库";
@@ -4772,6 +4913,7 @@ function bindBatchDialog() {
   if (!dlg) return;
 
   let activeTab = "set";
+  const drafts = { set: null, roster: [] };
   let manifestRows = [];
   let pendingQueueMode = null;
 
@@ -4779,7 +4921,7 @@ function bindBatchDialog() {
     const cur = { id: "__keep__", name: "保持底版配色", colors: [...state.spec.palette], slots: { ...state.spec.slot_map } };
     const sets = (state.presets.chip_set_presets || []).map((p) => ({
       id: `set_${p.value}`,
-      name: `${p.name || p.value} (${p.value})`,
+      name: p.name || String(p.value),
       colors: [...p.colors],
       slots: { ...p.slots },
     }));
@@ -4799,7 +4941,7 @@ function bindBatchDialog() {
     for (const ch of s) units += ch.charCodeAt(0) > 127 ? 1.85 : 1.0;
     const maxUnits = (Number(state.spec?.diameter_mm || 40) / 40) * 14.5;
     if (units > maxUnits) return { ok: false, text: "字过长建议缩短" };
-    return { ok: true, text: "可打印" };
+    return { ok: true, text: "合适" };
   }
 
   function populateTargetSelectors() {
@@ -4822,6 +4964,18 @@ function bindBatchDialog() {
     else if (frontTexts.length === 1) sel.value = frontTexts[0].id;
     else if (frontTexts.length === 0) sel.value = "__new__";
     else sel.value = "__pick__";
+    const back = $("#batchBackMode");
+    const backItems = state.faces.back.items.filter(it => it.visible !== false);
+    const matchBack = () => {
+      const role = frontTexts.find(it => it.id === sel.value)?.meta?.fieldRole;
+      const match = role && backItems.find(it => it.type === "text" && it.meta.fieldRole === role);
+      back.options[1].disabled = !match;
+      back.options[1].textContent = match ? "同步背面「"+match.meta.text+"」" : "背面无对应字段";
+      back.options[2].disabled = backItems.some(it => it.type === "qr");
+      back.value = match ? "sync" : "keep";
+    };
+    sel.onchange = matchBack;
+    matchBack();
   }
 
   function renderManifestTable() {
@@ -4843,11 +4997,11 @@ function bindBatchDialog() {
         <td>${idx + 1}</td>
         <td><input type="text" data-k="value" value="" aria-label="第 ${idx + 1} 行文字" /></td>
         <td><select data-k="paletteKey" aria-label="第 ${idx + 1} 行配色">${palSelHtml}</select></td>
-        <td><input type="number" min="1" step="1" data-k="qty" value="${qty}" aria-label="第 ${idx + 1} 行数量" /></td>
+        <td><input type="number" required min="1" step="1" data-k="qty" value="${qty}" aria-label="第 ${idx + 1} 行数量" /></td>
         <td><span class="batch-row-status ${chk.ok ? "ok" : "warn"}">${chk.text}</span></td>
         <td class="batch-row-ops">
-          <button type="button" data-op="dup" title="复制一行">复</button>
-          <button type="button" data-op="del" title="删除此行">删</button>
+          <button type="button" data-op="dup" title="复制一行">复制</button>
+          <button type="button" data-op="del" title="删除此行">删除</button>
         </td>`;
       const valInp = tr.querySelector('[data-k="value"]');
       valInp.value = row.value;
@@ -4893,7 +5047,6 @@ function bindBatchDialog() {
 
   function parseSetIntoManifest() {
     const rawVals = ($("#batchDenoms").value || "").split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-    if (!rawVals.length) return toast("请输入至少 1 个分值");
     const qty = Math.max(1, parseInt($("#batchSetQty").value, 10) || 20);
     const presets = state.presets.chip_set_presets || [];
     manifestRows = rawVals.map((val, idx) => {
@@ -4910,7 +5063,6 @@ function bindBatchDialog() {
 
   function parseRosterIntoManifest() {
     const lines = ($("#batchRosterInput").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (!lines.length) return toast("请至少粘贴 1 行文字或编号");
     const qty = Math.max(1, parseInt($("#batchRosterQty").value, 10) || 1);
     manifestRows = lines.map((line) => ({
       skuId: uid("sku"),
@@ -4954,7 +5106,8 @@ function bindBatchDialog() {
         const strLen = String(newText).length;
         const targetH = isArc ? 0.0 : (strLen <= 2 ? 9.5 : strLen <= 4 ? 8.2 : 6.4);
         const targetW = isArc ? 19.0 : Math.min(20.0, Math.max(12.0, (state.spec.diameter_mm || 40) * 0.48));
-        const paths = await fetchCrispText(newText, fontId, mode, targetW, targetH);
+        const paths = await fetchCrispText(newText, fontId, mode, it.meta.editionArc ? it.meta.wMm : targetW,
+          it.meta.editionArc ? it.meta.hMm : targetH, it.meta.letterSpacing);
         const txtSlot = remapLayerSlot(it.layersRaw?.[0]?.slot, false);
         tempItems.push({
           ...structuredClone(it),
@@ -4989,30 +5142,15 @@ function bindBatchDialog() {
       });
     }
 
-    // Compile layers in exact foreground -> keepout -> pattern -> field order!
-    const tmpSpec = { ...state.spec, palette: colors, slot_map: slots };
-    const fgLayers = [];
-    const patLayers = [];
-    for (const it of tempItems) {
-      if (it.type === "pattern") {
-        const res = compilePatternItem(it.meta?.pattern, tmpSpec);
-        for (const lr of res.layers || []) patLayers.push({ slot: lr.slot, paths: lr.paths });
-      } else {
-        for (const lr of getItemCompiled(it)) fgLayers.push({ slot: lr.slot, paths: lr.paths });
-      }
-    }
-    const fieldLayers = face.field?.kind && face.field.kind !== "none"
-      ? compileFieldPartition({ ...face.field, slot: remapLayerSlot(face.field.slot, false) }, tmpSpec, baseSlot, hiSlot)
-      : [];
-    const hasBg = patLayers.length > 0 || fieldLayers.length > 0;
-    const koLayer = hasBg ? buildKeepoutLayer(face.keepout || { mode: "auto" }, tmpSpec, tempItems, baseSlot, getItemCompiled) : null;
-    const out = [...fgLayers];
-    if (koLayer) out.push({ slot: koLayer.slot, paths: koLayer.paths });
-    out.push(...patLayers, ...fieldLayers);
-    return out;
+    const field = face.field?.kind && face.field.kind !== "none"
+      ? { ...face.field, slot: remapLayerSlot(face.field.slot, false) } : { kind: "none" };
+    return compileFaceLayers(faceKey, { ...state.spec, palette: colors, slot_map: slots },
+      { items: tempItems, field, keepout: face.keepout });
   }
 
   async function executeBatch(mode) {
+    const invalid = dlg.querySelector(".batch-table input:invalid, .batch-pane:not(.hidden) input:invalid");
+    if (invalid) return invalid.reportValidity();
     const targetFront = $("#batchTargetFront").value;
     if (targetFront === "__pick__") return toast("正面有多段文字，请先在上方确认要替换哪一段");
     if (!manifestRows.length) return toast("清单为空，请先解析或添加至少 1 行");
@@ -5025,10 +5163,14 @@ function bindBatchDialog() {
     const origPalette = [...state.spec.palette];
     const buttons = ["#btnRunBatchManifest", "#btnBatchAppend", "#btnBatchReplace"].map((s) => $(s)).filter(Boolean);
     buttons.forEach((b) => { b.disabled = true; });
+    const summary = $("#batchManifestSummary");
+    summary.textContent = "正在生成文字并检查各款尺寸…";
+    dlg.querySelector(".batch-modal-body").inert = true;
     try {
       const builtSpecs = [];
-      const backTagged = (state.faces.back?.items || []).find((x) => x.visible !== false && x.type === "text" && x.meta?.fieldRole);
-      const backAnyTxt = (state.faces.back?.items || []).find((x) => x.visible !== false && x.type === "text");
+      const role = state.faces.front.items.find(it => it.id === targetFront)?.meta?.fieldRole;
+      const backTagged = role && state.faces.back.items.find(x => x.visible !== false && x.type === "text" && x.meta.fieldRole === role);
+      const backAnyTxt = state.faces.back.items.find(x => x.visible !== false && x.type === "text" && !x.meta.editionArc);
 
       for (const row of manifestRows) {
         const palObj = choices.find((c) => c.id === row.paletteKey) || choices[0];
@@ -5048,8 +5190,10 @@ function bindBatchDialog() {
           plate_count: 1,
           palette: colors,
           slot_map: slots,
-          front_layers: frontLayers,
-          back_layers: backLayers,
+          front_layers: frontLayers.layers,
+          front_meta: frontLayers.meta,
+          back_layers: backLayers.layers,
+          back_meta: backLayers.meta,
           sku_id: row.skuId,
           mix_qty: Math.max(1, parseInt(row.qty, 10) || 1),
           mix_name: String(row.value).trim(),
@@ -5057,32 +5201,33 @@ function bindBatchDialog() {
         });
       }
 
-      if (mode === "append") state.plateQueue = [...state.plateQueue, ...builtSpecs];
-      else state.plateQueue = builtSpecs;
-
+      const proposed = mode === "append" ? [...state.plateQueue, ...builtSpecs] : builtSpecs;
+      summary.textContent = "正在按颜色和尺寸分盘…";
+      if (!await previewMixedPlate(false, proposed)) return;
       dlg.close();
-      pushHistory();
-      renderStep4UI();
-      await previewMixedPlate();
       const total = state.plateQueue.reduce((s, x) => s + (x.mix_qty || 1), 0);
-      toast(`已生成 ${state.plateQueue.length} 款共 ${total} 枚（已保底版并按 4 色智能分盘，Ctrl+Z 可一步撤销）`, 3600);
+      toast(`已排好 ${state.plateQueue.length} 款，共 ${total} 枚`);
     } catch (err) {
-      toast(friendlyError(err, "批量生成失败，已保留原队列"), 3400);
+      $("#batchManifestSummary").textContent = friendlyError(err, "批量生成失败") + " · 已保留原队列";
     } finally {
+      dlg.querySelector(".batch-modal-body").inert = false;
       buttons.forEach((b) => { b.disabled = false; });
     }
   }
 
   $("#openBatchDialog").onclick = () => {
     populateTargetSelectors();
-    if (!manifestRows.length) parseSetIntoManifest();
+    if (!manifestRows.length && activeTab === "set") parseSetIntoManifest();
     else renderManifestTable();
     dlg.showModal();
   };
 
   $$("#batchTabs .sub-tab").forEach((b) => {
     b.onclick = () => {
+      drafts[activeTab] = manifestRows;
       activeTab = b.dataset.btab;
+      manifestRows = drafts[activeTab] || [];
+      renderManifestTable();
       $$("#batchTabs .sub-tab").forEach((x) => x.classList.toggle("active", x === b));
       $("#batchSetPane").classList.toggle("hidden", activeTab !== "set");
       $("#batchRosterPane").classList.toggle("hidden", activeTab !== "roster");
@@ -5097,8 +5242,13 @@ function bindBatchDialog() {
     $("#batchRosterInput").value = Array.from({ length: 10 }, (_, i) => `${i + 1} 号桌`).join("\n");
     parseRosterIntoManifest();
   };
-  $("#btnParseBatchSet").onclick = parseSetIntoManifest;
-  $("#btnParseBatchRoster").onclick = parseRosterIntoManifest;
+  $("#batchDenoms").oninput = parseSetIntoManifest;
+  $("#batchRosterInput").oninput = parseRosterIntoManifest;
+  $("#batchSetQty").oninput = $("#batchRosterQty").oninput = e => {
+    if (!e.target.validity.valid) return;
+    manifestRows.forEach(row => { row.qty = e.target.valueAsNumber; });
+    renderManifestTable();
+  };
   $("#btnManifestAddRow").onclick = () => {
     manifestRows.push({ skuId: uid("sku"), value: String(manifestRows.length + 1), qty: 20, paletteKey: "__keep__" });
     renderManifestTable();
@@ -5458,6 +5608,10 @@ function drawMotifThumb(canvas, paths, fill = "#1D4D42") {
 }
 
 function defaultPatternForMotif(motifId, slot) {
+  if (!["leaf", "zigzag", "arch"].includes(motifId)) {
+    const bm = BASE_MOTIFS.find(m => m.id === motifId);
+    return { ...defaultPatternForMotif("zigzag", slot), motifId, label: bm.name, motifParams: { ...bm.defaults } };
+  }
   if (motifId === "leaf") {
     return {
       motifId: "leaf",
@@ -5678,7 +5832,9 @@ function renderPatternUI() {
         });
       }
 
-      const compiled = compilePatternItem(pat, state.spec);
+      const compiled = compilePatternItem(pat, state.spec,
+        buildKeepoutLayer(face.keepout, state.spec, face.items, baseSlot, getItemCompiled),
+        compileFieldPartition(face.field, state.spec, baseSlot, hiSlot));
       const info = compiled.metaInfo || {};
 
       const isCountMode = pat.mode === "perimeter" || pat.mode === "ring";
@@ -6146,7 +6302,7 @@ function closeInspirationStrip() {
   $("#inspirationStrip")?.classList.add("hidden");
 }
 
-function buildPreviewFaceForCandidate(cand) {
+async function buildPreviewFaceForCandidate(cand, previewSpec) {
   const curFace = ensureFaceExtras(getFace());
   const pal = cand.specPatch.palette;
   const baseSlot = cand.specPatch.slot_map?.base ?? 0;
@@ -6174,10 +6330,16 @@ function buildPreviewFaceForCandidate(cand) {
       });
   } else if (cand.sampleContent) {
     if (cand.sampleContent.icon) {
-      const ic = makeIconItem(cand.sampleContent.icon, hiSlot);
-      ic.transform = { x: 0, y: 0, scale: 0.72, rotateDeg: 0 };
-      fgItems.push(ic);
+      fgItems.push(makeIconItem(cand.sampleContent.icon, hiSlot));
     }
+    if (cand.sampleContent.text) {
+      const text = await addTextItem(state.activeFace, cand.sampleContent.text, "straight", {
+        fontId: "harmony", slot: hiSlot, allowWasmLazy: false, detached: true, fieldRole: "",
+      });
+      if (!text) throw new Error("无法生成灵感文字");
+      fgItems.push(text);
+    }
+    if (fgItems.length === 2) autoArrangeFace(state.activeFace, { items: fgItems }, previewSpec);
   }
 
   const items = [...fgItems];
@@ -6195,11 +6357,11 @@ function buildPreviewFaceForCandidate(cand) {
   return { items, selectedId: null, field: cand.field || { kind: "none" }, keepout: cand.keepout || { mode: "auto" } };
 }
 
-async function applyInspirationCandidate(cand) {
+function applyInspirationCandidate(cand, previewFace) {
   if (!cand) return;
   const sp = cand.specPatch;
   const oldPal = [...state.spec.palette];
-  const paletteLocked = state.inspIntent === "around" && Boolean(state.inspLocks.palette);
+  const paletteLocked = cand.intent === "around" && Boolean(state.inspLocks.palette);
   const newPal = paletteLocked ? [...oldPal] : [...sp.palette];
   const baseSlot = sp.slot_map?.base ?? 0;
   const hiSlot = highContrastSlot(baseSlot, newPal);
@@ -6234,23 +6396,15 @@ async function applyInspirationCandidate(cand) {
   // Update pattern item without touching foreground items when lockContent=true
   face.items = face.items.filter((x) => x.type !== "pattern");
   if (!cand.lockContent) {
-    face.items = [];
-    if (cand.sampleContent?.icon) {
-      const ic = makeIconItem(cand.sampleContent.icon, hiSlot);
-      ic.transform = { x: 0, y: 2.2, scale: 0.68, rotateDeg: 0 };
-      face.items.push(ic);
-    }
-    if (cand.sampleContent?.text) {
-      await addTextItem(state.activeFace, cand.sampleContent.text, "straight", { fontId: "harmony", slot: hiSlot, allowWasmLazy: false });
-      if (face.items.length > 1) autoArrangeFace(state.activeFace);
-    }
+    face.items = structuredClone(previewFace.items.filter(it => it.type !== "pattern"));
+    face.selectedId = null;
   } else {
     // Re-ensure contrast for non-image foreground elements (text/QR/icons)
     for (const it of face.items) {
       if (it.type === "image") continue;
       for (const lr of it.layersRaw || []) {
         lr.slot = Math.min(newPal.length - 1, lr.slot);
-        if (newPal[lr.slot] === newPal[baseSlot]) lr.slot = hiSlot;
+        if (it.type === "text" || it.type === "qr" || newPal[lr.slot] === newPal[baseSlot]) lr.slot = hiSlot;
       }
     }
   }
@@ -6274,6 +6428,25 @@ async function applyInspirationCandidate(cand) {
   toast(`已切换灵感：${cand.title}（可按 Ctrl+Z 撤销）`);
 }
 
+function fitsInspiration(face, spec) {
+  const hole = getInnerHoleInfo(spec);
+  const r = spec.diameter_mm / 2;
+  const safe = r - spec.rim_width_mm + (spec.outline === "circle" ? -.8 : 1);
+  const halfW = spec.outline === "plaque" ? frameWidth(spec) / 2 - spec.rim_width_mm - .8 : safe;
+  for (const it of face.items) {
+    if (it.type === "pattern" || it.visible === false) continue;
+    for (const layer of getItemCompiled(it, spec)) for (const path of layer.paths) {
+      for (const [x,y] of path.outer) {
+        if (hole && Math.hypot(x-hole.x, y-hole.y) < hole.keepoutR) return false;
+        if (spec.outline === "plaque" || spec.outline === "square") {
+          if (Math.abs(x) > halfW || Math.abs(y) > safe) return false;
+        } else if (Math.hypot(x,y) > safe) return false;
+      }
+    }
+  }
+  return true;
+}
+
 function renderInspirationCards(batch) {
   const wrap = $("#inspirationCards");
   if (!wrap) return;
@@ -6291,14 +6464,26 @@ function renderInspirationCards(batch) {
     const cvs = document.createElement("canvas");
     cvs.width = 128; cvs.height = 128;
     const previewSpec = { ...state.spec, ...cand.specPatch };
-    const previewFace = buildPreviewFaceForCandidate(cand);
-    drawChipOnCanvas(cvs, state.activeFace, 128, previewSpec, previewFace);
+    card.disabled = true;
+    buildPreviewFaceForCandidate(cand, previewSpec).then(previewFace => {
+      if (!card.isConnected) return;
+      if (!fitsInspiration(previewFace, previewSpec)) {
+        card.remove();
+        if (!wrap.childElementCount) wrap.textContent = "没有足够留白的款式，请缩小图案或换一批";
+        return;
+      }
+      drawChipOnCanvas(cvs, state.activeFace, 128, previewSpec, previewFace);
+      card.onclick = () => {
+        applyInspirationCandidate(cand, previewFace);
+        closeInspirationStrip();
+      };
+      card.disabled = false;
+    }).catch(() => { card.remove(); if (!wrap.childElementCount) wrap.textContent = "预览失败，请换一批"; });
     const title = document.createElement("strong");
     title.textContent = cand.familyName;
     const sub = document.createElement("small");
     sub.textContent = cand.desc;
     card.append(cvs, title, sub);
-    card.onclick = () => applyInspirationCandidate(cand);
     wrap.append(card);
   }
   $("#btnInspPrev")?.classList.toggle("hidden", state.inspHistory.length <= 1);
@@ -6332,6 +6517,7 @@ function syncInspirationControlsUI() {
 }
 
 function openInspirationStrip(intent = "around") {
+  if (matchMedia("(max-width: 860px)").matches) $("#btnCloseSidePanel").click();
   state.inspIntent = intent;
   const curFace = ensureFaceExtras(getFace());
   const hasProtected = curFace.items.some((x) => x.visible !== false && (x.type === "image" || x.type === "qr" || x.meta?.fieldRole));

@@ -2321,3 +2321,10 @@ html:lang(en) .topbar button { white-space: nowrap; }
   .brand-group { min-width: 0; gap: 5px; }
   .brand-group .brand-logo, .brand-group .brand-dot { display: none; }
 }
+html:lang(en) .stage-actions { width: max-content; max-width: calc(100% - 12px); }
+html:lang(en) .stage-actions button { white-space: nowrap; overflow-wrap: normal; }
+@media (max-width: 520px) {
+  html:lang(en) .stage-actions { gap: 3px; }
+  html:lang(en) .stage-actions button { font-size: 11px; padding-inline: 6px; }
+  html:lang(en) .stage-actions button svg:not(.chev-svg) { display: none; }
+}

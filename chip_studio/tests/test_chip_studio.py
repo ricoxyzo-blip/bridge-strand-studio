@@ -478,6 +478,48 @@ def main():
     assert st_name == "chip_display_stand_3slot.3mf" and len(st_bytes) > 2000
     print("   PASS: washer/custom cavities + Clicker & 1/3-slot Display Stand (2-manifold CDT & Earcut)")
 
+    # 8) Stage 1 Full-Set Reuse & Reconciliation: 4-color plating, 100->115 Hero Demo, balanced 3+3 trays & Chinese roster
+    print("8) Testing 4-color auto-plating, 100->115 Hero Demo reconciliation, balanced multi-box trays & Chinese roster...")
+    from core.chip_presets import CHIP_SET_PRESETS
+    from core.chip_tray import plan_tray_boxes
+
+    def _hero_chips(qtys):
+        out = []
+        for val, q in zip(("1", "5", "25", "100", "500"), qtys):
+            ps = next(p for p in CHIP_SET_PRESETS if p["value"] == val)
+            sp = default_chip_spec()
+            sp.update(palette=list(ps["colors"]), slot_map=dict(ps["slots"]),
+                      sku_id=f"denom_{val}", mix_name=f"{val} 分", tray_label=val, mix_qty=q)
+            out.append(sp)
+        return out
+
+    hero100 = _hero_chips([20, 20, 20, 20, 20])
+    mp100 = generate_mixed_plate(hero100, preview_batch=True, max_colors_per_plate=4)["stats"]
+    assert mp100["reconciled"] and sum(s["planned_qty"] for s in mp100["sku_summary"]) == 100
+    assert all(r["color_count"] <= 4 for r in mp100["mix_runs"]), mp100["mix_runs"]
+
+    hero115 = _hero_chips([20, 20, 35, 20, 20])
+    mp115 = generate_mixed_plate(hero115, preview_batch=True, max_colors_per_plate=4)["stats"]
+    assert mp115["reconciled"] and sum(s["planned_qty"] for s in mp115["sku_summary"]) == 115
+    assert all(r["color_count"] <= 4 for r in mp115["mix_runs"]), mp115["mix_runs"]
+
+    tp115 = plan_tray_boxes(hero115, row_capacity=20, fit="standard")
+    assert tp115["loaded_total"] == 115 and tp115["nominal_capacity"] == 120
+    assert tp115["box_count"] == 2 and [b["row_count"] for b in tp115["boxes"]] == [3, 3]
+    assert all(b["fits_cc2"] for b in tp115["boxes"])
+
+    _, full_zip = export_mix_zip({"chips": hero115, "max_colors_per_plate": 4, "include_trays": True, "tray": {"capacity": 20, "fit": "standard"}})
+    with zipfile.ZipFile(io.BytesIO(full_zip), "r") as zf:
+        znames = zf.namelist()
+        assert "print-list.txt" in znames and "trays/tray-mapping.txt" in znames
+        assert any("box_01_3rows_base.3mf" in n for n in znames) and any("box_02_3rows_lid.3mf" in n for n in znames)
+        assert "目标 35 枚 / 排盘合计 35 枚 (OK)" in zf.read("print-list.txt").decode("utf-8-sig")
+
+    cn_rack = generate_tray({"spec": default_chip_spec(), "tray": {"mode": "tray", "labels": ["张伟", "李娜", "王磊", "NO.004"], "capacity": 5}})
+    assert cn_rack["stats"]["engrave_labels"] == ["1", "2", "3", "4"]
+    assert [m["display"] for m in cn_rack["stats"]["slot_mapping"]] == ["张伟", "李娜", "王磊", "NO.004"]
+    print("   PASS: 4-color plating, 100->115 reconciliation, balanced 3+3 trays & Chinese roster mapping")
+
     print("ALL TESTS PASSED!")
 
 

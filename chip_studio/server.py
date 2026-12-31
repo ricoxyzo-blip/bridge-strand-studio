@@ -38,7 +38,7 @@ from core.chip_presets import (
 )
 from core.chip_generator import generate_chip_model
 from core.chip_plate import generate_mixed_plate, export_mix_zip
-from core.chip_tray import generate_tray, export_tray
+from core.chip_tray import generate_tray, export_tray, plan_tray_boxes
 from core.chip_printability import check_chip_printability, auto_fix_layers, auto_optimize_spec
 from core.chip_text import FONT_PRESETS, render_text_vector_paths
 from core.mesh_utils import mesh_to_stl_bytes
@@ -228,7 +228,7 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/generate":
-                res = generate_chip_model(body, preview_batch=True)
+                res = generate_chip_model(body, preview_batch=True, fast_preview=True)
                 try:
                     rep = check_chip_printability(body)
                 except Exception:
@@ -248,6 +248,16 @@ class ChipStudioHandler(BaseHTTPRequestHandler):
                     {"stats": res["stats"], "printability": rep},
                 )
                 self._send_bytes(bundle, "application/octet-stream")
+                return
+
+            if path == "/api/plan-tray":
+                chips = body.get("chips") or []
+                cap = int(body.get("capacity") or 20)
+                fit = str(body.get("fit") or "standard")
+                plan = plan_tray_boxes(chips, row_capacity=cap, fit=fit)
+                # Strip heavy geometry keys before returning JSON summary
+                slim_boxes = [{k: v for k, v in b.items() if k != "representative_spec"} for b in plan["boxes"]]
+                self._send_json({**plan, "boxes": slim_boxes})
                 return
 
             if path == "/api/generate-tray":

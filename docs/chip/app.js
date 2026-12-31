@@ -4,20 +4,36 @@
  * real rendered thumbnails, unified color slots, direct 3D editing with cutaway,
  * 50-step Undo/Redo, drag-anywhere .3MF/image import, and 1080x1080 showcase PNG.
  */
-import { createStudioViewer } from "./webgl_viewer_core.js?v=28";
+import { createStudioViewer } from "./webgl_viewer_core.js?v=29";
 import { BUILTIN_ICONS } from "./icons_library.js?v=5";
 import { EXTRA_ICONS } from "./icons_extra.js?v=24";
 import { qrToVectorPaths } from "./qr_gen.js?v=3";
 import { outlineTextOpentype } from "./font_outline.js?v=1";
 import { renderShowcaseCardPng } from "./showcase_export.js?v=16";
 import {
+  FIELD_PARTITIONS,
+  REPEAT_MODES,
+  KEEPOUT_MODES,
+  BASE_MOTIFS,
+  buildBaseMotifPaths,
+  compileMotifStudioShapes,
+  compileFieldPartition,
+  compilePatternItem,
+  buildKeepoutLayer,
+  loadSavedMotifs,
+  saveCustomMotif,
+  deleteCustomMotif,
+} from "./pattern_engine.js?v=1";
+import { generateInspirationBatch } from "./inspiration_engine.js?v=1";
+import {
   initBackend,
   getBackendMode,
+  isWasmReady,
   apiPresets,
   apiPostJson,
   apiPostBinary,
   apiDownload,
-} from "./backend_client.js?v=13";
+} from "./backend_client.js?v=14";
 import {
   loadImageToCanvas,
   vectorizeImageData,
@@ -27,11 +43,13 @@ import {
   rgbToHex,
 } from "./vectorizer.js?v=4";
 
-import { editions } from "./editions.js?v=3";
+import { editions } from "./editions.js?v=4";
 const ALL_ICONS = [...BUILTIN_ICONS, ...EXTRA_ICONS];
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const AUTOSAVE_KEY = "chip_studio_v4_state";
+const MY_BASEPLATES_KEY = "chip_studio_baseplates_v1";
+const FIELD_ROLE_LABELS = { "": "固定", denom: "分值", name: "姓名", code: "编号" };
 
 let _uid = 1;
 const uid = (p = "it") => `${p}_${Date.now().toString(36)}_${(_uid++).toString(36)}`;
@@ -142,6 +160,14 @@ const state = {
   styleGroup: "featured",
   tray: { labels: ["1", "5", "25", "100", "500"], capacity: 20 },
   step: 1,
+  activeRail: "inspire",
+  lastEditRail: "inspire",
+  landingMode: true,
+  hasDraft: false,
+  inspIntent: "around",
+  inspLocks: { outline: false, pattern: false, palette: false, content: true },
+  inspHistory: [],
+  inspSeen: new Set(),
   activeFace: "front",
   activeSrcTab: "icon",
   activeTemplate: "classic_seg",
@@ -163,6 +189,8 @@ const state = {
   standSlots: 1,
   textFontId: "harmony",
   txtMode: "straight",
+  txtFieldRole: "",
+  trayPlanCache: null,
   qrStyle: "square",
   imageSources: {},
   paintIndex: 0,
@@ -170,6 +198,8 @@ const state = {
   viewer3d: null,
   editCamera: null,
   last3dMeshes: null,
+  last3dShapeKey: "",
+  busyPillTimer: null,
   genSeq: 0,
   regenTimer: null,
   drag2d: null,
@@ -269,9 +299,21 @@ function designRecipe(mixed = false) {
 function snapshot() {
   return JSON.stringify(designRecipe());
 }
+function ensureFaceExtras(face) {
+  if (!face) return { items: [], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } };
+  if (!Array.isArray(face.items)) face.items = [];
+  if (!face.field || typeof face.field !== "object") face.field = { kind: "none" };
+  if (!face.keepout || typeof face.keepout !== "object") face.keepout = { mode: "auto" };
+  return face;
+}
+
 function loadRecipe(obj) {
   state.spec = { ...state.presets.default_spec, ...obj.spec, printer_profile: "elegoo_cc" };
-  state.faces = obj.faces || { front: { items: [], selectedId: null }, back: { items: [], selectedId: null } };
+  const rawFaces = obj.faces || { front: { items: [], selectedId: null }, back: { items: [], selectedId: null } };
+  state.faces = {
+    front: ensureFaceExtras(rawFaces.front),
+    back: ensureFaceExtras(rawFaces.back),
+  };
   if (obj.tray) state.tray = obj.tray;
   state.activeTemplate = obj.activeTemplate || "classic_seg";
   state.styleGroup = templateGroup(state.activeTemplate);
@@ -519,21 +561,35 @@ function getSafeRadiusEstimate() {
   return Math.max(6.5, r - rw - 0.75);
 }
 
-const getItemCompiled = (it) => {
+const getItemCompiled = (it, chipSpec = state.spec) => {
+  if (it.type === "pattern" && it.meta?.pattern) {
+    const { layers, metaInfo } = compilePatternItem(it.meta.pattern, chipSpec);
+    it._lastMetaInfo = metaInfo;
+    return layers;
+  }
   const baseLayers = (it.type !== "text" && it.type !== "qr" && it.warp && it.warp !== "straight")
     ? warpLayersArc(it.layersRaw || [], it.warp, getSafeRadiusEstimate())
     : (it.layersRaw || []);
   return baseLayers.map((lr) => ({ slot: lr.slot, paths: transformPaths(lr.paths, it.transform || defaultTf()) }));
 };
 
-function compileFaceLayers(faceKey) {
-  const face = getFace(faceKey);
-  const pal = state.spec.palette;
+function compileFaceLayers(faceKey, chipSpec = state.spec, faceOverride = null) {
+  const face = ensureFaceExtras(faceOverride || getFace(faceKey));
+  const pal = chipSpec.palette;
   const maxS = Math.max(0, pal.length - 1);
+  const baseSlot = Math.max(0, Math.min(maxS, chipSpec.slot_map?.base ?? 0));
+  const accentSlot = highContrastSlot(baseSlot, pal);
   const layers = [];
   let qrMeta = null;
-  face.items.filter((x) => x.visible !== false && (x.layersRaw || []).length).forEach((it) => {
-    const comp = getItemCompiled(it);
+
+  const visItems = face.items.filter((x) => x.visible !== false);
+  const fgItems = visItems.filter((x) => x.type !== "pattern");
+  const patItems = visItems.filter((x) => x.type === "pattern");
+
+  // 1) Foreground items (highest priority: Logo, Icons, Text, QR — never covered by background patterns!)
+  fgItems.forEach((it) => {
+    if (!(it.layersRaw || []).length) return;
+    const comp = getItemCompiled(it, chipSpec);
     comp.forEach((lr) => layers.push({ slot: Math.max(0, Math.min(maxS, lr.slot | 0)), paths: lr.paths }));
     if (it.type === "qr" && it.meta) {
       qrMeta = {
@@ -543,7 +599,27 @@ function compileFaceLayers(faceKey) {
       };
     }
   });
-  return { layers, meta: face.items.length === 1 && qrMeta ? qrMeta : qrMeta };
+
+  // 2) Keepout Window (base-color quiet zone carved out of patterns & field partitions!)
+  const hasBgDecor = patItems.length > 0 || (face.field && face.field.kind && face.field.kind !== "none");
+  if (hasBgDecor) {
+    const keep = buildKeepoutLayer(face.keepout, chipSpec, fgItems, baseSlot, (it) => getItemCompiled(it, chipSpec));
+    if (keep && keep.paths.length) layers.push({ slot: baseSlot, paths: keep.paths });
+  }
+
+  // 3) Live Pattern items (Motif + Repeat Rule dynamically reflowed for current outline & hole!)
+  patItems.forEach((it) => {
+    const comp = getItemCompiled(it, chipSpec);
+    comp.forEach((lr) => layers.push({ slot: Math.max(0, Math.min(maxS, lr.slot | 0)), paths: lr.paths }));
+  });
+
+  // 4) Field Partition (lowest background layer)
+  if (face.field && face.field.kind && face.field.kind !== "none") {
+    const fLayers = compileFieldPartition(face.field, chipSpec, baseSlot, accentSlot);
+    fLayers.forEach((lr) => layers.push({ slot: Math.max(0, Math.min(maxS, lr.slot | 0)), paths: lr.paths }));
+  }
+
+  return { layers, meta: qrMeta };
 }
 
 function buildPayloadSpec() {
@@ -609,12 +685,13 @@ async function addTextItem(faceKey, text, mode, opts = {}) {
   if (!paths.length) return null;
   const pal = state.spec.palette;
   const slot = opts.slot !== undefined ? opts.slot : highContrastSlot(state.spec.slot_map.base ?? 0, pal);
+  const fieldRole = opts.fieldRole !== undefined ? opts.fieldRole : (opts.updateItem?.meta?.fieldRole ?? state.txtFieldRole ?? "");
   const item = {
     id: opts.updateItem ? opts.updateItem.id : uid("txt"),
     type: "text",
     label: txt.slice(0, 8),
     layersRaw: [{ slot, label: txt.slice(0, 8), paths }],
-    meta: { kind: "text", text: txt, font: fontId, mode, letterSpacing: opts.letterSpacing || 0 },
+    meta: { kind: "text", text: txt, font: fontId, mode, letterSpacing: opts.letterSpacing || 0, fieldRole },
     transform: opts.transform ? { ...defaultTf(), ...opts.transform } : opts.updateItem ? { ...opts.updateItem.transform } : defaultTf(),
     visible: true,
   };
@@ -656,9 +733,15 @@ function addQrItem(faceKey, text, styleOverride = null, opts = {}) {
   if (exIdx >= 0) {
     item.transform = { ...face.items[exIdx].transform };
     item.id = face.items[exIdx].id;
-    face.items[exIdx] = item;
+    // Always keep QR face clean so stacked icons/text can never ruin scannability
+    if (!opts.keepOthers && face.items.some((x, idx) => idx !== exIdx && x.visible !== false)) {
+      face.items = [item];
+      replacedOthers = true;
+    } else {
+      face.items[exIdx] = item;
+    }
   } else {
-    if (!state.iconStackMode && !opts.keepOthers && face.items.some((x) => x.visible !== false)) {
+    if (!opts.keepOthers && face.items.some((x) => x.visible !== false)) {
       face.items = [item];
       replacedOthers = true;
     } else {
@@ -786,7 +869,7 @@ function updateQrReadabilityUI(qr, fgHex, bgHex, scan = null) {
 
 function autoArrangeFace(faceKey) {
   const face = getFace(faceKey);
-  const vis = face.items.filter((x) => x.visible !== false);
+  const vis = face.items.filter((x) => x.visible !== false && x.type !== "pattern");
   if (!vis.length) return;
   const rMm = (state.spec?.diameter_mm || 40) * 0.5;
   const rw = state.spec?.rim_width_mm || 4.2;
@@ -1371,9 +1454,29 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
 
   const top = spec.outline && spec.outline !== "circle" ? (rMm+1.8)*(spec.outline === "bloom" ? 1.14 : 1) : rMm;
   const hyMm = top - Math.max(1.6, Math.min(2.4, top * 0.095)) - (spec.hole_diameter_mm || 3.6) * 0.5;
-  if (overrideSize) drawRim(ctx, spec, m, hyMm, rInMm, cBase, cRimA, cRimB, cRing);
+  const has3d = Boolean(state.last3dMeshes?.length);
+  const isSingleStage = !overrideSize && !state.mixedPlate && !state.stackPreview && !(state.step === 4 && (spec.plate_count || 1) > 1);
+  const fullPreview2D = isSingleStage && (!has3d || state.previewPending);
+  if (overrideSize || fullPreview2D) {
+    if (fullPreview2D) {
+      // Soft tabletop shadow so the 0ms instant preview feels grounded on the felt stage
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+      ctx.shadowBlur = Math.max(14, R * 0.14);
+      ctx.shadowOffsetY = Math.max(6, R * 0.06);
+      if (spec.outline && spec.outline !== "circle") {
+        framePath(ctx, spec.outline, cx, cy, (rMm + 1.8) * pxPerMm);
+      } else {
+        ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = cRimA;
+      ctx.fill();
+      ctx.restore();
+    }
+    drawRim(ctx, spec, m, hyMm, rInMm, cBase, cRimA, cRimB, cRing);
+  }
 
-  // Only draw temporary artwork while the mesh regenerates.
+  // Only draw temporary artwork while the mesh regenerates or before first 3D lands.
   ctx.save();
   // Same graphic boundary as the model. Clip holes separately where they cross the rim.
   ctx.beginPath();
@@ -1393,7 +1496,7 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
   const editing = !overrideSize && state.step === 2 && state.activeSrcTab === "upload" && currentImage();
   let clipped = false;
   const srcCompare = !overrideSize && state.compareOrigActive && state.imageSources[faceKey];
-  const preview = overrideSize || state.drag2d?.moved || state.previewPending;
+  const preview = overrideSize || fullPreview2D || state.drag2d?.moved || state.previewPending;
   if (!overrideSize && (preview || srcCompare)) {
     ctx.fillStyle = cBase;
     ctx.fillRect(0, 0, w, h);
@@ -1415,11 +1518,43 @@ function drawChipOnCanvas(canvas, faceKey = state.activeFace, overrideSize = nul
     ctx.drawImage(imgEl, -drawW * 0.5 * sc * pxPerMm, -drawH * 0.5 * sc * pxPerMm, drawW * sc * pxPerMm, drawH * sc * pxPerMm);
     ctx.restore();
   } else {
-    const visItems = face.items.filter((x) => x.visible !== false);
-    for (let idx = visItems.length - 1; idx >= 0; idx--) {
-      const it = visItems[idx];
+    const fObj = ensureFaceExtras(face);
+    const visItems = fObj.items.filter((x) => x.visible !== false);
+    const fgItems = visItems.filter((x) => x.type !== "pattern");
+    const patItems = visItems.filter((x) => x.type === "pattern");
+
+    // Draw background-to-foreground for exact 1:1 parity with 3D boolean priority!
+    if (preview) {
+      const baseSlot = sm.base ?? 0;
+      const accentSlot = highContrastSlot(baseSlot, pal);
+      // 4) Field partition
+      if (fObj.field && fObj.field.kind && fObj.field.kind !== "none") {
+        for (const lr of compileFieldPartition(fObj.field, spec, baseSlot, accentSlot)) {
+          ctx.fillStyle = pal[Math.min(pal.length - 1, lr.slot)] || pal[0];
+          (lr.paths || []).forEach((p) => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
+        }
+      }
+      // 3) Live patterns
+      for (let pi = patItems.length - 1; pi >= 0; pi--) {
+        for (const lr of getItemCompiled(patItems[pi], spec)) {
+          ctx.fillStyle = pal[Math.min(pal.length - 1, lr.slot)] || pal[0];
+          (lr.paths || []).forEach((p) => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
+        }
+      }
+      // 2) Keepout window
+      if (patItems.length > 0 || (fObj.field && fObj.field.kind && fObj.field.kind !== "none")) {
+        const keep = buildKeepoutLayer(fObj.keepout, spec, fgItems, baseSlot, (it) => getItemCompiled(it, spec));
+        if (keep) {
+          ctx.fillStyle = cBase;
+          (keep.paths || []).forEach((p) => { drawPolyPath(ctx, p, toX, toY); ctx.fill("evenodd"); });
+        }
+      }
+    }
+    // 1) Foreground items
+    for (let idx = fgItems.length - 1; idx >= 0; idx--) {
+      const it = fgItems[idx];
       if (!preview && it !== editing) continue;
-      const comp = getItemCompiled(it);
+      const comp = getItemCompiled(it, spec);
       if (it === editing) {
         clipped = comp.some((lr) => lr.paths.some((p) => p.outer.some(([x, y]) =>
           (inBounds ? !ctx.isPointInPath(inBounds,toX(x)*dpr,toY(y)*dpr) : Math.hypot(x, y) > clipR) || (spec.hole_style === "inner_hole" && Math.hypot(x, y - hyMm) < spec.hole_diameter_mm / 2 + 0.45))));
@@ -1610,7 +1745,7 @@ function pickFaceItemAt(wx, wy, face = getFace()) {
   const identity = (v) => v;
   let target = null, region = -1;
   for (const it of face.items) {
-    if (it.visible === false) continue;
+    if (it.visible === false || it.type === "pattern") continue;
     const layers = getItemCompiled(it);
     const bb = computeBBox(layers);
     if (!bb || wx < bb.minX - 1.2 || wx > bb.maxX + 1.2 || wy < bb.minY - 1.2 || wy > bb.maxY + 1.2) continue;
@@ -1817,6 +1952,7 @@ function alignEditor({ mvp, pitch, dragging }) {
   canvas.style.visibility = hidden ? "hidden" : "";
   if (hidden) { state.faceMatrix = null; return; }
   const { w, h, pxPerMm, cx, cy } = getChipMetrics2D(canvas);
+  if (w < 4 || h < 4 || !Number.isFinite(pxPerMm) || pxPerMm <= 0) { state.faceMatrix = null; return; }
   const z = back ? 0 : (state.stats?.body_thickness_mm ?? state.spec.thickness_mm);
   const t = new DOMMatrix().translate(w / 2, h / 2).scale(w / 2, -h / 2)
     .multiply(new DOMMatrix(mvp)).translate(0, 0, z)
@@ -1847,12 +1983,15 @@ function ensureViewer3D() {
       focusPart(state.viewer3d.pickPart(e));
       return;
     }
-    // Single-click directly on a 3D face element (Step 1/2) -> select & pop inline toolbar!
-    if ((state.step === 1 || state.step === 2) && !state.stackPreview && !state.mixedPlate && state.faceMatrix) {
+    // Single-click directly on a 3D face element -> enter workspace & select!
+    if (state.step !== 4 && !state.stackPreview && !state.mixedPlate && state.faceMatrix) {
       const hitPt = facePointFromEvent(e);
       if (hitPt) {
         const { target } = pickFaceItemAt(hitPt.wx, hitPt.wy, getFace());
-        if (target) toggleArtworkEditing(target.id);
+        if (target) {
+          if (state.landingMode) enterWorkspace(target.type === "text" ? "text" : "art");
+          toggleArtworkEditing(target.id);
+        }
       }
     }
   });
@@ -1862,9 +2001,32 @@ function ensureViewer3D() {
   return state.viewer3d;
 }
 
+function chipShapeKey(spec = state.spec) {
+  return `${spec?.outline || "circle"}|${spec?.hole_style || "none"}|${spec?.diameter_mm || 40}`;
+}
+
+function setStageBusy(busy, text = "正在更新 3D 细节…") {
+  clearTimeout(state.busyPillTimer);
+  const pill = $("#stageBusyPill");
+  if (!pill) return;
+  if (!busy) {
+    pill.classList.add("hidden");
+    return;
+  }
+  // Only show post-boot busy pill when the cold-start WASM banner is already hidden
+  const bootVisible = !$("#wasmStatusPill")?.classList.contains("hidden");
+  if (bootVisible) return;
+  $("#stageBusyText").textContent = text;
+  state.busyPillTimer = setTimeout(() => {
+    if (!$("#wasmStatusPill")?.classList.contains("hidden")) return;
+    pill.classList.remove("hidden");
+  }, 140);
+}
+
 function uploadMeshesTo3D(meshes, centers = null) {
   ensureViewer3D();
   const thick = state.stats?.body_thickness_mm ?? state.spec?.thickness_mm ?? 3.0;
+  state.last3dShapeKey = chipShapeKey(state.spec);
   state.viewer3d.setBedPrinter(state.spec?.printer_profile || "elegoo_cc");
   state.viewer3d.setShadowFootprints(centers || state.stats?.chip_centers || [[0, 0, (state.spec?.diameter_mm || 40) * 0.5]]);
   state.viewer3d.setFinishStyle(state.spec?.finish_style || "matte");
@@ -1879,6 +2041,7 @@ function uploadMeshesTo3D(meshes, centers = null) {
       visible: true,
     });
   });
+  state.viewer3d.setMeshesVisible(true);
   $("#toggleBedBtn").classList.toggle("active", state.showBedIn3D);
   state.viewer3d.setGridVisible(state.showBedIn3D);
 }
@@ -1950,6 +2113,7 @@ function showLayout(stats, switching) {
   }
   $("#downloadMixZip").classList.toggle("hidden", !state.mixedPlate);
   $("#downloadMixZip").disabled = !stats.bed_fit;
+  $("#mixIncludeTraysWrap")?.classList.toggle("hidden", !state.mixedPlate);
   $("#stackViewBtn")?.classList.toggle("hidden", state.step === 4 && (state.mixedPlate || state.spec.plate_count > 1));
   updateMixLabels();
   renderFilamentBar();
@@ -1967,7 +2131,8 @@ function showLayout(stats, switching) {
     else batchSizes.forEach((n,i) => {
       const b = document.createElement("button");
       b.classList.toggle("active",i===batchIndex);
-      b.textContent = state.mixedPlate ? "方案"+(i+1)+" · "+n+"枚 × "+batchRepeats[i] : n+" 枚 × "+batchRepeats[i]+" 盘";
+      const colTxt = state.mixedPlate && mixRuns[i]?.color_count ? ` (${mixRuns[i].color_count}色)` : "";
+      b.textContent = state.mixedPlate ? "方案"+(i+1)+" · "+n+"枚"+colTxt+" × "+batchRepeats[i] : n+" 枚 × "+batchRepeats[i]+" 盘";
       b.onclick = () => {
         if (arranging || i===batchIndex) return;
         batchIndex = i;
@@ -1977,6 +2142,7 @@ function showLayout(stats, switching) {
       panel.append(b);
     });
   }
+  refreshMixReconcileNote(stats);
   const label = state.mixedPlate ? "方案 "+(batchIndex+1) : "每盘 "+stats.plate_count+" 枚";
   $("#btnDownload3MF").textContent = plates>1 ? "下载"+label+" (.3MF)" : "下载打印文件 (.3MF)";
   $("#btnExportMixedPlate3MF").disabled = !stats.bed_fit;
@@ -1986,8 +2152,14 @@ function showLayout(stats, switching) {
 function scheduleRegenerate(delay = 110) {
   startLayout();
   state.genSeq++;
-  state.previewPending = state.step === 2;
+  const singleView = !state.mixedPlate && !state.stackPreview && !(state.step === 4 && (state.spec?.plate_count || 1) > 1);
+  state.previewPending = singleView;
+  // Hide stale differently-shaped 3D silhouette during shape/outline switches so old corners never peek out
+  if (singleView && state.last3dMeshes?.length && state.last3dShapeKey && state.last3dShapeKey !== chipShapeKey(state.spec)) {
+    state.viewer3d?.setMeshesVisible(false);
+  }
   if (state.previewPending) draw2D();
+  setStageBusy(true);
   clearTimeout(state.regenTimer);
   state.regenTimer = setTimeout(regenerateModel, delay);
 }
@@ -1996,12 +2168,13 @@ async function regenerateModel(switching = false) {
   startLayout();
   const seq = ++state.genSeq;
   $("#pipSpinner").classList.remove("hidden");
+  setStageBusy(true);
   try {
     const spec = buildPayloadSpec();
     if (state.step !== 4) spec.plate_count = 1;
     else if (switching) spec.plate_count = batchSizes[batchIndex];
     const buf = await apiPostBinary("generate", spec);
-    if (seq !== state.genSeq) return;
+    if (!buf || seq !== state.genSeq) return;
     const dv = new DataView(buf);
     const jsonLen = dv.getUint32(0, true);
     const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, jsonLen)));
@@ -2012,6 +2185,7 @@ async function regenerateModel(switching = false) {
       off += p.byteLength;
       if (p.tris > 0) meshes.push({ name: p.name, color: p.color, buffer: partBuf });
     }
+    state.lastGenFailed = false;
     state.previewPending = false;
     if (state.mixedPlate) {
       state.mixedPlate = false;
@@ -2023,14 +2197,24 @@ async function regenerateModel(switching = false) {
     showLayout(meta.stats, switching);
     state.last3dMeshes = meshes;
     updateStatsUI();
-    draw2D();
     uploadMeshesTo3D(meshes, meta.stats?.chip_centers || null);
+    draw2D();
   } catch (err) {
-    toast(friendlyError(err, "模型生成遇到异常，请调整图案后重试"), 3600);
+    // Never show an old stale 3D model masquerading as the new design!
+    state.lastGenFailed = true;
+    state.previewPending = true;
+    state.viewer3d?.setMeshesVisible(false);
+    draw2D();
+    const rawMsg = String(err?.message || err || "");
+    const msg = /Failed to fetch|NetworkError|ERR_CONNECTION/i.test(rawMsg)
+      ? "本地服务未连接，请重启「启动筹码工坊.bat」或刷新页面"
+      : friendlyError(err, "模型生成遇到异常，请调整图案后重试");
+    toast(msg, 4200);
   } finally {
     if (seq === state.genSeq) {
       $("#pipSpinner").classList.add("hidden");
-      if (state.previewPending) { state.previewPending = false; draw2D(); }
+      setStageBusy(false);
+      if (!state.lastGenFailed && state.previewPending) { state.previewPending = false; draw2D(); }
     }
   }
 }
@@ -2112,12 +2296,27 @@ function updateStatsUI() {
     syncMarkerButton();
 
     const blocked = st.bed_fit === false;
-    const hasQrIssue = ["front", "back"].some((fk) => {
+    const hasQrFail = ["front", "back"].some((fk) => {
+      const hasQr = getFace(fk).items.some((x) => x.visible !== false && x.type === "qr");
+      if (!hasQr) return false;
       const sc = verifyQrFaceScannable(fk);
-      return (sc && !sc.ok) || (pr[fk]?.checks || []).some((c) => c.level !== "pass" && (c.id === "qr_contrast" || c.id === "qr_size" || c.id === "margin"));
+      return (sc && !sc.ok) || (pr[fk]?.checks || []).some((c) => c.level === "fail" && (c.id === "qr_contrast" || c.id === "qr_size" || c.id === "margin"));
     });
-    $("#checkSummaryBox").className = "check-compact " + (blocked ? "fail" : pr.status);
+    const hasQrWarn = ["front", "back"].some((fk) => {
+      const hasQr = getFace(fk).items.some((x) => x.visible !== false && x.type === "qr");
+      if (!hasQr) return false;
+      return (pr[fk]?.checks || []).some((c) => c.level !== "pass" && (c.id === "qr_contrast" || c.id === "qr_size" || c.id === "margin"));
+    });
+    const hasQrIssue = hasQrFail || hasQrWarn;
+    const effStatus = blocked || hasQrFail ? "fail" : pr.status;
+    chip.className = "issue-chip " + effStatus;
+    chip.classList.toggle("hidden", !issues.size && !hasQrFail);
+    if (hasQrFail && !issues.size) {
+      $("#issueChipText").textContent = "二维码被遮挡 · 去修复";
+    }
+    $("#checkSummaryBox").className = "check-compact " + effStatus;
     $("#checkSummaryText").textContent = blocked ? "无法打印 · 超出打印区" :
+      hasQrFail ? "二维码可能扫不出 · 请点右侧修好" :
       pr.status === "pass" ? "可打印 · 图案检查通过" :
       pr.status === "warn" ? "可打印 · 部分细节偏细" : "建议先一键修复再打印";
     const canFixAny = ["front", "back"].some(canPolish) || hasQrIssue;
@@ -2230,37 +2429,7 @@ function renderStep1UI() {
   }
 
   $("#remix").onclick = () => {
-    const pick = items => items[Math.floor(Math.random()*items.length)];
-    const scope = state.remixScope || "frame";
-    if (scope === "frame" || scope === "both") {
-      const border = pick(BORDERS.filter(t => t.rim !== state.spec.rim_style));
-      state.spec.outline = pick(Object.keys(outlines).filter(k => k !== (state.spec.outline || "circle")));
-      state.spec.rim_style = border.rim;
-      state.spec.rim_count = border.rimCount;
-      state.spec.inner_ring_style = state.spec.outline === "circle" ? pick(["dashes", "dots", "solid", "none"]) : "none";
-    }
-    if (scope === "palette" || scope === "both") {
-      const curKey = (state.spec.palette || []).join(",");
-      const cands = (state.presets.classic_palettes || []).filter(p => p.colors.join(",") !== curKey);
-      const pal = pick(cands.length ? cands : state.presets.classic_palettes);
-      if (pal) {
-        state.spec.palette = [...pal.colors];
-        state.spec.slot_map = { ...pal.slots };
-        const baseSlot = state.spec.slot_map.base ?? 0;
-        const hi = highContrastSlot(baseSlot, state.spec.palette);
-        for (const face of Object.values(state.faces)) {
-          for (const it of face.items) {
-            if (it.type === "image") continue;
-            for (const lr of it.layersRaw || []) {
-              if (lr.slot >= state.spec.palette.length || lr.slot === baseSlot) lr.slot = hi;
-            }
-          }
-        }
-      }
-    }
-    state.activeTemplate = "custom";
-    pushHistory(); syncAllUI(); set3DCam("iso"); scheduleRegenerate(0);
-    toast(scope === "palette" ? "已抽签大师配色（Ctrl+Z 可回退）" : scope === "both" ? "已生成外框 + 配色灵感（Ctrl+Z 可回退）" : "已随机外框与边纹（Ctrl+Z 可回退）");
+    openInspirationStrip("around");
   };
   const shapes = $("#outlineGrid");
   shapes.replaceChildren();
@@ -2276,7 +2445,7 @@ function renderStep1UI() {
     b.append(icon, name);
     b.onclick = () => {
       state.spec.outline = shape;
-      pushHistory(); renderStep1UI(); set3DCam("iso"); scheduleRegenerate(0);
+      pushHistory(); renderStep1UI(); renderPatternUI(); set3DCam("iso"); draw2D(); scheduleRegenerate(0);
     };
     shapes.append(b);
   }
@@ -2343,9 +2512,14 @@ function renderStep2UI() {
       b.onclick = () => {
         const face = getFace();
         const it = makeIconItem(b.dataset.icon);
+        const hasQr = face.items.some((x) => x.visible !== false && x.type === "qr");
         const selected = getSelectedItem();
         const sel = ["icon", "image"].includes(selected?.type) ? selected : face.items.find((x) => x.type === "icon" || x.type === "image");
-        if (!state.iconStackMode && sel && (sel.type === "icon" || sel.type === "image")) {
+        if (hasQr) {
+          // Never stack an icon over a QR code (destroys scannability); cleanly replace the QR face
+          face.items = [it];
+          toast("已替换为新图标（如需保留二维码，请点「翻到背面」放在另一面，Ctrl+Z 可撤销）", 3200);
+        } else if (!state.iconStackMode && sel && (sel.type === "icon" || sel.type === "image")) {
           it.id = sel.id; it.transform = { ...sel.transform };
           face.items[face.items.indexOf(sel)] = it;
         } else {
@@ -2353,12 +2527,13 @@ function renderStep2UI() {
           face.items.push(it);
         }
         face.selectedId = it.id;
-        if (!state.iconStackMode && face.items.length === 1) {
+        const fgCount = face.items.filter((x) => x.visible !== false && x.type !== "pattern").length;
+        if ((!state.iconStackMode || hasQr) && fgCount === 1) {
           const limit = state.spec.diameter_mm / 2 - state.spec.rim_width_mm - 0.75;
           const overflow = getItemCompiled(it).some(l => l.paths.some(p => p.outer.some(([x, y]) => Math.hypot(x, y) > limit)));
           if (overflow) fitImage(it);
         }
-        if (!state.iconStackMode && face.items.length === 2 && face.items.some(x => x.type === "text")) autoArrangeFace(state.activeFace);
+        if (!state.iconStackMode && fgCount === 2 && face.items.some(x => x.type === "text")) autoArrangeFace(state.activeFace);
         pushHistory(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(60);
       };
     });
@@ -2388,8 +2563,9 @@ function renderFaceItemsUI() {
   const bar = $("#faceItemsBar");
   const pal = state.spec.palette;
   bar.innerHTML = face.items.map((it) => {
-    const col = pal[it.layersRaw?.[0]?.slot ?? 0] || "#888";
-    return `<div class="elem-chip ${it.id === face.selectedId ? "active" : ""}" data-id="${it.id}"><i style="background:${col}" data-cycle-color="${it.id}" title="点击切换颜色"></i><span></span><button data-del="${it.id}" type="button" title="删除">×</button></div>`;
+    const col = pal[it.type === "pattern" ? (it.meta?.pattern?.slot ?? 1) : (it.layersRaw?.[0]?.slot ?? 0)] || "#888";
+    const roleTag = it.meta?.fieldRole && FIELD_ROLE_LABELS[it.meta.fieldRole] ? `<em class="field-role-tag">${FIELD_ROLE_LABELS[it.meta.fieldRole]}</em>` : "";
+    return `<div class="elem-chip ${it.id === face.selectedId ? "active" : ""}" data-id="${it.id}"><i style="background:${col}" data-cycle-color="${it.id}" title="点击切换颜色"></i><span></span>${roleTag}<button data-del="${it.id}" type="button" title="删除">×</button></div>`;
   }).join("");
   bar.querySelectorAll(".elem-chip span").forEach((el, i) => { el.textContent = face.items[i].label.slice(0, 14); });
   bar.querySelectorAll("[data-cycle-color]").forEach((dot) => {
@@ -2471,15 +2647,28 @@ function renderStep3UI() {
       layers.forEach((lr, i) => { lr.slot = slots[i]; });
       state.spec.palette = palette;
       state.spec.slot_map = { ...state.spec.slot_map, ...p.slots };
-      // Re-map graphics so they stay high-contrast against the new base
-      ["front", "back"].forEach((fk) => getFace(fk).items.forEach((it) => {
-        if (it.type === "image") return;
-        if (it.type === "text" || it.type === "qr") it.layersRaw[0].slot = highContrastSlot(state.spec.slot_map.base, state.spec.palette);
-        else it.layersRaw.forEach((lr) => {
-          lr.slot = Math.min(palette.length - 1, lr.slot);
-          if (palette[lr.slot] === palette[state.spec.slot_map.base]) lr.slot = highContrastSlot(state.spec.slot_map.base, palette);
+      // Re-map graphics, field partition & live pattern so they stay high-contrast against the new base
+      const hi = highContrastSlot(state.spec.slot_map.base, state.spec.palette);
+      ["front", "back"].forEach((fk) => {
+        const f = ensureFaceExtras(getFace(fk));
+        if (f.field?.kind && f.field.kind !== "none") {
+          f.field.slot = Math.min(palette.length - 1, f.field.slot ?? hi);
+          if (palette[f.field.slot] === palette[state.spec.slot_map.base]) f.field.slot = hi;
+        }
+        f.items.forEach((it) => {
+          if (it.type === "image") return;
+          if (it.type === "pattern" && it.meta?.pattern) {
+            it.meta.pattern.slot = Math.min(palette.length - 1, it.meta.pattern.slot ?? hi);
+            if (palette[it.meta.pattern.slot] === palette[state.spec.slot_map.base]) it.meta.pattern.slot = hi;
+            return;
+          }
+          if (it.type === "text" || it.type === "qr") it.layersRaw[0].slot = hi;
+          else it.layersRaw.forEach((lr) => {
+            lr.slot = Math.min(palette.length - 1, lr.slot);
+            if (palette[lr.slot] === palette[state.spec.slot_map.base]) lr.slot = hi;
+          });
         });
-      }));
+      });
       pushHistory(); syncAllUI(); scheduleRegenerate(50);
     };
   });
@@ -2542,8 +2731,11 @@ function renderStep3UI() {
         return;
       }
       const ns = Number(b.dataset.idx);
-      getFace(fk).items.forEach((it) => (it.layersRaw || []).forEach((lr) => { lr.slot = ns; }));
-      pushHistory(); renderStep3UI(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(50);
+      getFace(fk).items.forEach((it) => {
+        if (it.type === "pattern" && it.meta?.pattern) it.meta.pattern.slot = ns;
+        else (it.layersRaw || []).forEach((lr) => { lr.slot = ns; });
+      });
+      pushHistory(); renderStep3UI(); renderPatternUI(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(50);
     };
   });
 
@@ -2611,8 +2803,15 @@ function fixQrFaceAuto(faceKey) {
   const qrItem = face.items.find((x) => x.visible !== false && x.type === "qr");
   if (!qrItem) return false;
   let changed = false;
-  // Remove non-QR items covering the QR on the same face
-  if (face.items.some((x) => x !== qrItem && x.visible !== false)) {
+  // Separate non-QR items covering the QR: if the other face is empty, preserve them there!
+  const others = face.items.filter((x) => x !== qrItem && x.visible !== false);
+  if (others.length) {
+    const otherKey = faceKey === "front" ? "back" : "front";
+    const otherFace = getFace(otherKey);
+    if (!otherFace.items.some((x) => x.visible !== false)) {
+      otherFace.items = others.map((x) => structuredClone(x));
+      otherFace.selectedId = null;
+    }
     face.items = [qrItem];
     changed = true;
   }
@@ -2700,8 +2899,117 @@ function renderStep4UI() {
   $("#btnExportMixedPlate3MF").classList.toggle("hidden", qn === 0 || state.mixedPlate);
 }
 
+const RAIL_TITLES = {
+  inspire: "灵感与模板",
+  shape: "外形与尺寸",
+  pattern: "花纹与底纹",
+  art: "图案与二维码",
+  text: "文字排版",
+  color: "搭配颜色",
+  print: "打印与导出",
+};
+
+const RAIL_PANE_IDS = {
+  inspire: "railPaneInspire",
+  shape: "railPaneShape",
+  pattern: "railPanePattern",
+  art: "railPaneArt",
+  text: "railPaneText",
+  color: "railPaneColor",
+  print: "stepPane4",
+};
+
+function enterLanding() {
+  closeInlineTextEditor();
+  if (state.editCamera) toggleArtworkEditing();
+  closeInspirationStrip();
+  state.landingMode = true;
+  document.body.classList.add("landing-mode");
+  document.body.classList.remove("print-mode");
+  $("#btnBackToEdit")?.classList.add("hidden");
+  $("#printModeTitle")?.classList.add("hidden");
+  $("#btnTopExport")?.classList.remove("hidden");
+  $("#btnContinueLast")?.classList.toggle("hidden", !state.hasDraft);
+  setTimeout(() => { state.viewer3d?.render(); draw2D(); }, 20);
+}
+
+function enterWorkspace(rail = "inspire") {
+  state.landingMode = false;
+  document.body.classList.remove("landing-mode");
+  openRail(rail, false);
+}
+
+function openRail(rail, allowToggleCollapse = true) {
+  closeInlineTextEditor();
+  const ws = $("#mainWorkspace");
+  if (rail !== "print" && state.step === 4) {
+    // Returning from Print Workspace to creative edit
+    document.body.classList.remove("print-mode");
+    $("#btnBackToEdit")?.classList.add("hidden");
+    $("#printModeTitle")?.classList.add("hidden");
+    $("#btnTopExport")?.classList.remove("hidden");
+    if (state.showBedIn3D) { state.showBedIn3D = false; state.viewer3d?.setGridVisible(false); }
+    if (state.mixedPlate || (state.spec?.plate_count || 1) > 1) {
+      state.mixedPlate = false;
+      scheduleRegenerate(30);
+      set3DCam("iso");
+    }
+  }
+  if (rail !== "print" && allowToggleCollapse && state.activeRail === rail && !ws.classList.contains("panel-collapsed") && state.step !== 4) {
+    ws.classList.add("panel-collapsed");
+    $$("#studioRail .rail-btn").forEach((b) => b.classList.remove("active"));
+    setTimeout(() => { state.viewer3d?.render(); draw2D(); }, 20);
+    return;
+  }
+  ws.classList.remove("panel-collapsed");
+  state.landingMode = false;
+  document.body.classList.remove("landing-mode");
+
+  if (rail === "print") {
+    if (state.editCamera) toggleArtworkEditing();
+    closeInspirationStrip();
+    document.body.classList.add("print-mode");
+    $("#btnBackToEdit")?.classList.remove("hidden");
+    $("#printModeTitle")?.classList.remove("hidden");
+    $("#btnTopExport")?.classList.add("hidden");
+    state.step = 4;
+    if (state.stackPreview && ((state.spec?.plate_count || 1) > 1 || state.mixedPlate)) setStackPreview(false, false);
+    if ((state.spec?.plate_count || 1) > 1 || state.mixedPlate || arranging) {
+      state.showBedIn3D = true;
+      scheduleRegenerate(30);
+      set3DCam("iso");
+    }
+  } else {
+    state.activeRail = rail;
+    state.lastEditRail = rail;
+    if (rail !== "color" && state.step === 3) focusPart(null);
+    if (rail !== "art" && rail !== "text" && state.editCamera) toggleArtworkEditing();
+    state.step = rail === "color" ? 3 : (rail === "art" || rail === "text" || rail === "pattern") ? 2 : 1;
+  }
+
+  $("#sidePanelTitle").textContent = RAIL_TITLES[rail] || "编辑";
+  $$("#studioRail .rail-btn").forEach((b) => b.classList.toggle("active", b.dataset.rail === rail));
+  Object.entries(RAIL_PANE_IDS).forEach(([k, id]) => {
+    $(`#${id}`)?.classList.toggle("hidden", k !== rail);
+  });
+
+  state.showMarkers = false;
+  syncMarkerButton();
+  if (rail === "inspire" || rail === "shape") renderStep1UI();
+  if (rail === "pattern") renderPatternUI();
+  if (rail === "art") {
+    if (currentImage()) $('[data-src="upload"]')?.click();
+    renderFaceItemsUI();
+  }
+  if (rail === "text") renderStep2UI();
+  if (rail === "color") renderStep3UI();
+  if (rail === "print") { renderStep4UI(); updateStatsUI(); }
+  setTimeout(() => { state.viewer3d?.render(); draw2D(); }, 20);
+}
+
 function syncAllUI() {
   renderStep1UI();
+  renderPatternUI();
   renderStep2UI();
   renderStep3UI();
   renderStep4UI();
@@ -2711,10 +3019,22 @@ function syncAllUI() {
 
 function showItemControls(item) {
   if (!item) return;
+  if (item.type === "text") {
+    openRail("text", false);
+    $("#btnUpdateText")?.classList.remove("hidden");
+    $("#txtGraphicInput").value = item.meta.text;
+    state.txtFieldRole = item.meta.fieldRole || "";
+    $$("#txtFieldRoleBtns [data-frole]").forEach((b) => b.classList.toggle("active", b.dataset.frole === state.txtFieldRole));
+    return;
+  }
+  if (item.type === "pattern") {
+    openRail("pattern", false);
+    return;
+  }
+  openRail("art", false);
   const tab = item.type === "image" ? "upload" : item.type;
   document.querySelector('[data-src="' + tab + '"]')?.click();
-  $("#btnUpdateText").classList.toggle("hidden", item.type !== "text");
-  if (item.type === "text") $("#txtGraphicInput").value = item.meta.text;
+  $("#btnUpdateText")?.classList.add("hidden");
   if (item.type === "qr") {
     $("#qrTextInput").value = item.meta.text;
     state.qrStyle = item.meta.style || "square";
@@ -2727,12 +3047,15 @@ function toggleArtworkEditing(focusItemId = null) {
   const saved = state.editCamera;
   if (!saved) {
     if (state.stackPreview) setStackPreview(false, false);
+    if (state.landingMode) enterWorkspace("art");
     const camera = state.viewer3d.getCamera();
     state.editCamera = { ...camera, face: state.activeFace, preset: $("#viewTools .active")?.id };
+    const fgFirst = getFace().items.find((x) => x.visible !== false && x.type !== "pattern");
     if (focusItemId && getFace().items.some((x) => x.id === focusItemId)) getFace().selectedId = focusItemId;
-    else getFace().selectedId ??= getFace().items[0]?.id;
-    gotoStep(2);
-    showItemControls(getSelectedItem());
+    else getFace().selectedId ??= fgFirst?.id;
+    const sel = getSelectedItem();
+    if (sel) showItemControls(sel);
+    else openRail("art", false);
     set3DCam(state.activeFace, 0);
   } else {
     state.editCamera = null;
@@ -2746,53 +3069,35 @@ function toggleArtworkEditing(focusItemId = null) {
   $("#editArtwork span").textContent = saved ? "调整图案" : "完成";
   $("#editArtwork path").setAttribute("d", saved ? "M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4" : "M4 12l5 5L20 6");
   $("#artHint").textContent = saved ? "单击筹码图案直接选中，双击文字原地修改" : "拖选框移动（Alt 复制），拉四角缩放，双击文字可改字";
-  $("#viewHint").textContent = saved ? "拖动转筹码 · 滚轮缩放视野" : "视角已锁定 · 按 Esc 完成";
-  $("#canvas3d").setAttribute("aria-label", saved ? "拖动转筹码，滚轮缩放视野" : "拖动图案，拉四角缩放，点图案选色");
+  $("#viewHint").textContent = saved ? "拖动旋转模型 · 单击选中 · 双击改字" : "视角已锁定 · 点「完成」或按 Esc 退出";
+  $("#canvas3d").setAttribute("aria-label", saved ? "拖动旋转模型，滚轮缩放视野" : "拖动图案，拉四角缩放，点图案选色");
   draw2D();
 }
 
 function gotoStep(n) {
-  closeInlineTextEditor();
-  if (state.step === 3 && n !== 3) focusPart(null);
-  if (n !== 2 && state.editCamera) toggleArtworkEditing();
-  if (n === 4 && state.stackPreview && (state.spec.plate_count > 1 || state.mixedPlate)) setStackPreview(false, false);
-  $("#editArtwork").classList.toggle("hidden", n === 4);
-  $("#btnTopExport").classList.toggle("hidden", n === 4);
-  $("#stackViewBtn")?.classList.toggle("hidden", n === 4 && (state.spec.plate_count > 1 || state.mixedPlate));
-  const changePlate = (state.step === 4) !== (n === 4) && (state.spec.plate_count > 1 || state.mixedPlate || arranging);
-  state.step = n;
-  state.showMarkers = false;
-  syncMarkerButton();
-  $("#expanded3DTools").classList.toggle("hidden", n !== 4);
+  if (n === 4) return openRail("print", false);
+  if (n === 3) return openRail("color", false);
+  if (n === 2) return openRail("art", false);
+  return openRail("inspire", false);
+}
 
-  if (n !== 4 && state.showBedIn3D) { state.showBedIn3D = false; state.viewer3d.setGridVisible(false); }
-  if (n !== 4 && +$("#rngClipZ").value < +$("#rngClipZ").max) {
-    $("#rngClipZ").value = $("#rngClipZ").max;
-    state.viewer3d.setClipZ(null);
-  }
-  if (changePlate) {
-    state.mixedPlate = false;
-    state.showBedIn3D = n === 4;
-    scheduleRegenerate(30);
-    set3DCam("iso");
-  }
-  $$(".step-pill").forEach((b) => {
-    const sn = Number(b.dataset.step);
-    b.classList.toggle("active", sn === n);
-    b.classList.toggle("done", sn < n);
-  });
-  [1, 2, 3, 4].forEach((i) => $(`#stepPane${i}`).classList.toggle("hidden", i !== n));
-  if (n === 1) {
-    if (getFace().items.some((it) => it.type === "image")) state.styleGroup = "rim";
-    renderStep1UI();
-  }
-  if (n === 2) {
-    if (currentImage()) $('[data-src="upload"]').click();
-    renderFaceItemsUI();
-  }
-  if (n === 3) renderStep3UI();
-  if (n === 4) { renderStep4UI(); updateStatsUI(); }
-  draw2D();
+function startBlankCanvas() {
+  if (state.editCamera) toggleArtworkEditing();
+  if (state.stackPreview) setStackPreview(false, false);
+  currentProject = null;
+  state.activeTemplate = "blank";
+  state.spec.rim_style = "smooth";
+  state.spec.inner_ring_style = "none";
+  state.faces.front = { items: [], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } };
+  state.faces.back = { items: [], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } };
+  state.imageSources = {};
+  state.plateQueue = [];
+  pushHistory();
+  enterWorkspace("pattern");
+  syncAllUI();
+  set3DCam("iso");
+  scheduleRegenerate(0);
+  toast("已切换空白底板 · 可在「花纹」选单叶/折线/拱门，或拖入图片开始创作", 3200);
 }
 
 /* ---- Apply Template (supports 1-click full Scoring Set!) ---- */
@@ -2827,8 +3132,8 @@ async function applyTemplate(tplId) {
     const txtPaths = await fetchCrispText("100", "narrow", "straight", 18.0, 9.0);
     const valSlot = highContrastSlot(state.spec.slot_map.base, state.spec.palette);
     state.faces = {
-      front: { items: [{ id: uid("txt"), type: "text", label: "100", layersRaw: [{ slot: valSlot, label: "100", paths: txtPaths }], meta: { kind: "text", text: "100", font: "narrow", mode: "straight" }, transform: defaultTf(), visible: true }], selectedId: null },
-      back: { items: [{ id: uid("txt"), type: "text", label: "100", layersRaw: [{ slot: valSlot, label: "100", paths: txtPaths }], meta: { kind: "text", text: "100", font: "narrow", mode: "straight" }, transform: defaultTf(), visible: true }], selectedId: null },
+      front: { items: [{ id: uid("txt"), type: "text", label: "100", layersRaw: [{ slot: valSlot, label: "100", paths: txtPaths }], meta: { kind: "text", text: "100", font: "narrow", mode: "straight" }, transform: defaultTf(), visible: true }], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } },
+      back: { items: [{ id: uid("txt"), type: "text", label: "100", layersRaw: [{ slot: valSlot, label: "100", paths: txtPaths }], meta: { kind: "text", text: "100", font: "narrow", mode: "straight" }, transform: defaultTf(), visible: true }], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } },
     };
     pushHistory(); syncAllUI(); gotoStep(4);
     await previewMixedPlate();
@@ -2838,10 +3143,23 @@ async function applyTemplate(tplId) {
   Object.assign(state.spec, templateStyle(t));
   state.spec.plate_count = 1;
 
-  state.faces.front = { items: [], selectedId: null };
-  state.faces.back = { items: [], selectedId: null };
+  state.faces.front = { items: [], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } };
+  state.faces.back = { items: [], selectedId: null, field: { kind: "none" }, keepout: { mode: "auto" } };
   const frontSlot = t.rim === "five_band" ? (state.spec.slot_map.inner_ring ?? 1) : highContrastSlot(state.spec.slot_map.base, state.spec.palette);
-  if (t.art) {
+  if (t.art && t.denomValue && t.artFrame) {
+    // Split classic denomination edition into fixed ROYAL CLUB frame + editable/replaceable denomination text!
+    const makeFrame = () => ({
+      ...editionItem(t, state.spec),
+      label: "经典外框",
+      layersRaw: structuredClone(t.artFrame),
+      meta: { kind: "icon", iconId: t.id, editionFrame: true },
+    });
+    const dH = [0, 10.2, 9.2, 8.2, 7.2][t.denomValue.length] || 7.6;
+    state.faces.front.items.push(makeFrame());
+    await addTextItem("front", t.denomValue, "straight", { fontId: "narrow", slot: 1, fieldRole: "denom", wMm: 16.5, hMm: dH, allowWasmLazy: false });
+    state.faces.back.items.push(makeFrame());
+    await addTextItem("back", t.denomValue, "straight", { fontId: "narrow", slot: 1, fieldRole: "denom", wMm: 16.5, hMm: dH, allowWasmLazy: false });
+  } else if (t.art) {
     state.faces.front.items.push(editionItem(t,state.spec));
     state.faces.back.items.push(editionItem(t,state.spec));
   } else if (t.icon) {
@@ -3054,7 +3372,8 @@ function applyVectorizedImage(changes = {}) {
   vi.error = "";
 
   const selected = getSelectedItem();
-  const prev = existing || (["image", "icon"].includes(selected?.type) ? selected : face.items.find((x) => x.type === "image" || x.type === "icon"));
+  const hasQr = !existing && face.items.some((x) => x.visible !== false && x.type === "qr");
+  const prev = existing || (["image", "icon", "qr"].includes(selected?.type) ? selected : face.items.find((x) => x.type === "image" || x.type === "icon" || x.type === "qr"));
   // Reclaim only colors added by the replaced image and unused anywhere else.
   const used = new Set(Object.values(state.spec.slot_map));
   for (const side of Object.values(state.faces)) {
@@ -3093,11 +3412,17 @@ function applyVectorizedImage(changes = {}) {
     const item = { id: uid("img"), type: "image", label: vi.label, layersRaw, meta, transform: defaultTf(), visible: true };
     face.items = face.items.filter((x) => !x.meta?.templateCaption);
     state.paintIndex = 0;
-    if (prev) face.items[face.items.indexOf(prev)] = item;
-    else face.items.push(item);
+    if (hasQr) {
+      face.items = [item];
+      toast("已替换为图片（如需保留二维码，请放到另一面以免遮挡，Ctrl+Z 可撤销）", 3200);
+    } else if (prev) {
+      face.items[face.items.indexOf(prev)] = item;
+    } else {
+      face.items.push(item);
+    }
     if (face.items.length === 1) fitImage(item);
     else if (face.items.length === 2 && face.items.some((x) => x.type === "text")) autoArrangeFace(state.activeFace);
-    else if (prev) item.transform = { ...prev.transform };
+    else if (prev && !hasQr) item.transform = { ...prev.transform };
     face.selectedId = item.id;
   }
   pushHistory(); renderFilamentBar(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(60);
@@ -3365,19 +3690,39 @@ function bindEvents() {
   bindLibrary();
   bindTray();
   bindBatchDialog();
+  bindPatternStudio();
+  bindMotifStudioDialog();
+  bindInspirationStrip();
   for (const button of $$("dialog .modal-close")) button.onclick = () => button.closest("dialog").close();
   for (const dlg of $$("dialog.studio-dialog")) {
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   }
-  $$(".step-pill").forEach((b) => b.onclick = () => gotoStep(Number(b.dataset.step)));
-  $$("[data-goto]").forEach((b) => b.onclick = () => gotoStep(Number(b.dataset.goto)));
-  $("#btnTopExport").onclick = () => gotoStep(4);
+  $$("#studioRail .rail-btn").forEach((b) => b.onclick = () => openRail(b.dataset.rail, true));
+  $("#btnCloseSidePanel").onclick = () => {
+    $("#mainWorkspace").classList.add("panel-collapsed");
+    $$("#studioRail .rail-btn").forEach((b) => b.classList.remove("active"));
+    setTimeout(() => { state.viewer3d?.render(); draw2D(); }, 20);
+  };
+  $("#btnTopExport").addEventListener("click", () => openRail("print", false));
+  $("#btnBackToEdit").onclick = () => openRail(state.lastEditRail || "inspire", false);
+  if ($("#saveBaseplate")) $("#saveBaseplate").onclick = () => saveCurrentBaseplate();
+  if ($("#btnBatchSaveBaseplate")) $("#btnBatchSaveBaseplate").onclick = () => saveCurrentBaseplate();
+  $("#btnPrintOpenTray").onclick = () => $("#openTray").click();
+  $("#btnStartBlank").onclick = startBlankCanvas;
+  $("#btnLandingBlank").onclick = startBlankCanvas;
+  $("#btnLandingEnter").onclick = () => enterWorkspace("inspire");
+  $("#btnLandingProjects").onclick = () => { enterWorkspace("inspire"); $("#openProjects").click(); };
+  $("#btnLandingUpload").onclick = () => { enterWorkspace("art"); $("#imgFileInput").click(); };
+  $("#btnLandingInspire").onclick = () => { enterWorkspace("inspire"); openInspirationStrip("fresh"); };
+  $("#btnContinueLast").onclick = () => { enterWorkspace("inspire"); toast("已恢复上次的作品"); };
+  $("#btnOpenInspireStrip").onclick = () => openInspirationStrip("around");
+
   $("#btnUndo").onclick = doUndo;
   $("#btnRedo").onclick = doRedo;
 
-  // Compact topbar Project dropdown menu (prevents narrow-viewport clipping)
+  // Compact topbar More dropdown menu
   const projMenuBtn = $("#btnProjectMenu"), projMenuPop = $("#projectMenuPop");
-  const closeProjMenu = () => { projMenuPop.classList.add("hidden"); projMenuBtn.setAttribute("aria-expanded", "false"); };
+  const closeProjMenu = () => { projMenuPop?.classList.add("hidden"); projMenuBtn?.setAttribute("aria-expanded", "false"); };
   projMenuBtn.onclick = (e) => {
     e.stopPropagation();
     const open = projMenuPop.classList.toggle("hidden");
@@ -3385,30 +3730,20 @@ function bindEvents() {
   };
   projMenuPop.addEventListener("click", () => closeProjMenu());
 
-  // Controllable Inspiration Dice scope dropdown
-  const remixBtn = $("#remixModeBtn"), remixPop = $("#remixMenuPop");
-  const closeRemixMenu = () => { remixPop?.classList.add("hidden"); remixBtn?.setAttribute("aria-expanded", "false"); };
-  if (remixBtn && remixPop) {
-    remixBtn.onclick = (e) => {
-      e.stopPropagation();
-      const open = remixPop.classList.toggle("hidden");
-      remixBtn.setAttribute("aria-expanded", String(!open));
-    };
-    remixPop.querySelectorAll("[data-rscope]").forEach((b) => {
-      b.onclick = () => {
-        state.remixScope = b.dataset.rscope;
-        remixPop.querySelectorAll("[data-rscope]").forEach((x) => x.classList.toggle("active", x === b));
-        closeRemixMenu();
-        $("#remix").click();
-      };
-    });
-  }
+  // Compact Stage View dropdown menu (houses Iso/Front/Back/Stack/CoinRef/Bed/Silk/Clip)
+  const viewMenuBtn = $("#btnViewMenu"), viewMenuPop = $("#viewMenuPop");
+  const closeViewMenu = () => { viewMenuPop?.classList.add("hidden"); viewMenuBtn?.setAttribute("aria-expanded", "false"); };
+  viewMenuBtn.onclick = (e) => {
+    e.stopPropagation();
+    const open = viewMenuPop.classList.toggle("hidden");
+    viewMenuBtn.setAttribute("aria-expanded", String(!open));
+  };
 
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#projectMenuWrap")) closeProjMenu();
-    if (!e.target.closest("#remixWrap")) closeRemixMenu();
+    if (!e.target.closest("#viewMenuWrap")) closeViewMenu();
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeProjMenu(); closeRemixMenu(); } });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeProjMenu(); closeViewMenu(); closeInspirationStrip(); } });
 
   $("#btnHelp").onclick = () => $("#helpModal").showModal();
   $("#btnCloseHelp").onclick = $("#btnHelpOk").onclick = () => $("#helpModal").close();
@@ -3562,13 +3897,13 @@ function bindEvents() {
     state.viewer3d?.setClipZ(v >= +$("#rngClipZ").max ? 999 : v);
   };
 
-  // Step 2 sub-tabs & controls
+  // Artwork sub-tabs (Icons / Upload / QR — Text now has its own dedicated Rail!)
   $$(".sub-tab[data-src]").forEach((b) => {
     b.onclick = () => {
       state.activeSrcTab = b.dataset.src;
       if (b.dataset.src === "upload") renderImageControls();
       $$(".sub-tab[data-src]").forEach((x) => x.classList.toggle("active", x === b));
-      ["icon", "upload", "text", "qr"].forEach((k) => $(`#srcPanel${k[0].toUpperCase() + k.slice(1)}`).classList.toggle("hidden", k !== b.dataset.src));
+      ["icon", "upload", "qr"].forEach((k) => $(`#srcPanel${k[0].toUpperCase() + k.slice(1)}`)?.classList.toggle("hidden", k !== b.dataset.src));
     };
   });
   $("#btnToggleIconStack").onclick = () => {
@@ -3578,8 +3913,14 @@ function bindEvents() {
   };
   $("#btnCopyToOtherFace").onclick = () => {
     const other = state.activeFace === "front" ? "back" : "front";
+    const cur = ensureFaceExtras(getFace());
     state.imageSources[other] = state.imageSources[state.activeFace] && { ...state.imageSources[state.activeFace] };
-    state.faces[other] = { items: structuredClone(getFace().items.map((x) => ({ ...x, id: uid(x.type) }))), selectedId: null };
+    state.faces[other] = {
+      items: structuredClone(cur.items.map((x) => ({ ...x, id: uid(x.type) }))),
+      selectedId: null,
+      field: structuredClone(cur.field || { kind: "none" }),
+      keepout: structuredClone(cur.keepout || { mode: "auto" }),
+    };
     pushHistory(); draw2D(); scheduleRegenerate(40); toast("已复制到另一面");
   };
   $("#btnAutoArrange").onclick = () => { autoArrangeFace(state.activeFace); pushHistory(); draw2D(); scheduleRegenerate(40); };
@@ -3694,9 +4035,26 @@ function bindEvents() {
     };
   });
   $$("#txtModeBtns .pill-btn").forEach((b) => b.onclick = () => { state.txtMode = b.dataset.tm; $$("#txtModeBtns .pill-btn").forEach((x) => x.classList.toggle("active", x === b)); });
+  $$("#txtFieldRoleBtns [data-frole]").forEach((b) => {
+    b.onclick = () => {
+      state.txtFieldRole = b.dataset.frole || "";
+      $$("#txtFieldRoleBtns [data-frole]").forEach((x) => x.classList.toggle("active", x === b));
+      const sel = getSelectedItem();
+      if (sel?.type === "text") {
+        sel.meta = { ...(sel.meta || {}), fieldRole: state.txtFieldRole };
+        pushHistory(); renderFaceItemsUI();
+        toast(`已将「${sel.meta.text || sel.label}」标记为：${FIELD_ROLE_LABELS[state.txtFieldRole] || "固定"}`);
+      }
+    };
+  });
   $("#btnApplyText").onclick = async () => {
     const face = getFace(state.activeFace);
-    const hadItems = face.items.some((x) => x.visible !== false);
+    const hadQr = face.items.some((x) => x.visible !== false && x.type === "qr");
+    const hadItems = !hadQr && face.items.some((x) => x.visible !== false && x.type !== "pattern");
+    if (hadQr) {
+      face.items = face.items.filter((x) => x.type === "pattern");
+      toast("已替换为文字（二维码建议放到另一面以免遮挡，Ctrl+Z 可撤销）", 3200);
+    }
     const added = await addTextItem(state.activeFace, $("#txtGraphicInput").value, state.txtMode);
     if (added && hadItems && !state.iconStackMode && state.txtMode === "straight") {
       autoArrangeFace(state.activeFace);
@@ -3775,13 +4133,14 @@ function bindEvents() {
     state.spec.custom_height_mm = Math.max(0.6, Math.min(5.0, parseFloat($("#customCoreH").value) || 2.0));
     pushHistory(); renderStep4UI(); scheduleRegenerate(60);
   };
-  $$("#holeStyleGrid .pill-btn").forEach((b) => b.onclick = () => { state.spec.hole_style = b.dataset.hole; pushHistory(); renderStep4UI(); draw2D(); scheduleRegenerate(50); });
+  $$("#holeStyleGrid .pill-btn").forEach((b) => b.onclick = () => { state.spec.hole_style = b.dataset.hole; pushHistory(); renderStep4UI(); renderPatternUI(); draw2D(); scheduleRegenerate(50); });
   $$("#backPlateBtns .pill-btn").forEach((b) => b.onclick = () => { state.spec.back_plate_type = b.dataset.plate; state.viewer3d?.setBackPlateType(state.spec.back_plate_type); pushHistory(); renderStep4UI(); scheduleRegenerate(50); });
   $("#selCraftMode").onchange = (e) => { state.spec.craft_mode = e.target.value; pushHistory(); scheduleRegenerate(50); };
 
   $("#btnAddToPlate").onclick = () => {
     const name = currentProject?.name || CATALOG.find(t=>t.id===state.activeTemplate)?.name || getFace("front").items[0]?.label || "自定义";
     state.plateQueue.push({ ...structuredClone(buildPayloadSpec()), plate_count: 1,
+      sku_id: uid("sku"), tray_label: name.slice(0, 12),
       mix_qty: state.spec.plate_count || 1, mix_name: name });
     pushHistory();
     renderStep4UI();
@@ -3791,16 +4150,21 @@ function bindEvents() {
   $("#downloadMixZip").onclick = async () => {
     const btn = $("#downloadMixZip");
     btn.disabled = true;
-    btn.textContent = "正在打包各盘…";
+    btn.textContent = "正在打包各盘与配件…";
     try {
+      const includeTrays = Boolean($("#chkMixIncludeTrays")?.checked);
       const {blob,filename} = await apiDownload("export/plate-3mf", {
         all_plates:true, chips:mixedChips(),
+        max_colors_per_plate: 4,
+        include_trays: includeTrays,
+        tray: { capacity: state.tray.capacity || 20, fit: state.tray.fit || "standard", color: state.tray.color || "#326C65" },
         thumbnail_png_b64: captureThumbnailPngB64(),
         recipe_json: {...designRecipe(true),plateQueue:[]}
       },"chip_plates.zip");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = filename; a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+      toast(includeTrays ? "已下载整套打印盘、对账清单与配套收纳盒 ZIP！" : "已下载整套打印盘与对账清单 ZIP！", 3200);
     } catch (err) { toast(friendlyError(err, "打包失败，请重试"), 3200); }
     finally { btn.disabled = arranging; btn.textContent = "下载全部盘和清单 · ZIP"; }
   };
@@ -3959,13 +4323,14 @@ function publicRecipe() {
   spec.plate_count = 1;
   const faces = {};
   for (const side of ["front", "back"]) {
-    const items = getFace(side).items.filter(it => it.visible !== false).map((it, i) => ({
+    const f = ensureFaceExtras(getFace(side));
+    const items = f.items.filter(it => it.visible !== false).map((it, i) => ({
       id: side + "_" + i, type: it.type, visible: true, transform: it.transform, warp: it.warp,
       label: it.type === "image" ? "自定义图案" : it.label,
       meta: it.type === "image" ? { kind: "image" } : it.meta,
-      layersRaw: it.layersRaw.map(({ slot, paths }) => ({ slot, paths })),
+      layersRaw: (it.layersRaw || []).map(({ slot, paths }) => ({ slot, paths })),
     }));
-    faces[side] = { items, selectedId: null };
+    faces[side] = { items, selectedId: null, field: structuredClone(f.field || { kind: "none" }), keepout: structuredClone(f.keepout || { mode: "auto" }) };
   }
   return { app: "chip_studio", spec, faces };
 }
@@ -4168,6 +4533,63 @@ function bindSharing() {
   };
 }
 
+/* ---- "我的底版" Persistent Baseplate Library (Copy-on-Apply) ---- */
+function loadSavedBaseplates() {
+  try {
+    const raw = localStorage.getItem(MY_BASEPLATES_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+
+function saveCurrentBaseplate(customName = "") {
+  const name = (customName || currentProject?.name || CATALOG.find((t) => t.id === state.activeTemplate)?.name || "我的底版").trim().slice(0, 22);
+  const canvas = document.createElement("canvas");
+  drawChipOnCanvas(canvas, "front", 180, state.spec);
+  const bp = {
+    id: uid("bp"),
+    name,
+    group: "我的底版",
+    updated: Date.now(),
+    thumb: canvas.toDataURL("image/png"),
+    recipe: structuredClone({ ...designRecipe(false), plateQueue: [] }),
+  };
+  const list = loadSavedBaseplates();
+  list.unshift(bp);
+  localStorage.setItem(MY_BASEPLATES_KEY, JSON.stringify(list.slice(0, 30)));
+  toast(`已保存底版「${name}」（在模板库 → 我的底版 可随时新建副本）`, 3200);
+  return bp;
+}
+
+function deleteSavedBaseplate(id) {
+  const list = loadSavedBaseplates().filter((b) => b.id !== id);
+  localStorage.setItem(MY_BASEPLATES_KEY, JSON.stringify(list));
+}
+
+async function refreshMixReconcileNote(stats) {
+  const note = $("#mixReconcileNote");
+  if (!note) return;
+  if (!state.mixedPlate || !state.plateQueue.length) {
+    note.classList.add("hidden");
+    state.trayPlanCache = null;
+    return;
+  }
+  const reqTotal = state.plateQueue.reduce((s, sp) => s + Math.max(1, Number(sp.mix_qty || 1)), 0);
+  const skuSum = stats?.sku_summary || [];
+  const plannedTotal = skuSum.length ? skuSum.reduce((s, x) => s + x.planned_qty, 0) : reqTotal;
+  const maxCol = Math.max(1, ...(stats?.mix_runs || []).map((r) => r.color_count || 1));
+  const okTxt = stats?.reconciled !== false && plannedTotal === reqTotal ? "数量已 100% 对账一致" : "请重新点击看混排核对数量";
+  note.classList.remove("hidden");
+  note.textContent = `整套对账：${state.plateQueue.length} 款 · 共 ${plannedTotal} 枚 · 每盘最多 ${maxCol} 色（${okTxt}）`;
+  try {
+    const plan = await apiPostJson("plan-tray", { chips: mixedChips(), capacity: state.tray.capacity || 20, fit: state.tray.fit || "standard" });
+    state.trayPlanCache = plan;
+    if (!state.mixedPlate || !state.plateQueue.length) return;
+    const splitTxt = plan.boxes.map((b) => `${b.row_count}排`).join("+");
+    note.textContent = `整套对账：${state.plateQueue.length} 款 · 共 ${plannedTotal} 枚 · 单盘上限 ${maxCol} 色 · 配套收纳：装入 ${plan.loaded_total} 枚 / 标准容量 ${plan.nominal_capacity} 枚（共 ${plan.box_count} 盒：${splitTxt}）`;
+  } catch {}
+}
+
 let currentProject = null;
 function bindLibrary() {
   bindSharing();
@@ -4208,10 +4630,11 @@ function bindLibrary() {
   $("#openLibrary span").textContent = entries.length + " 款 · 分类与收藏 →";
 
   function display() {
-    const list = projects ? cards : entries;
+    const savedBaseplates = !projects ? loadSavedBaseplates() : [];
+    const list = projects ? cards : [...savedBaseplates, ...entries];
     const query = search.value.trim().toLowerCase();
     groups.replaceChildren();
-    for (const key of new Set(["全部", ...(!projects ? ["收藏", "工坊案例"] : []), ...list.map(t => t.group)])) {
+    for (const key of new Set(["全部", ...(!projects ? ["我的底版", "收藏", "工坊案例"] : []), ...list.map(t => t.group)])) {
       const button = document.createElement("button");
       button.textContent = key;
       button.classList.toggle("active", key === filter);
@@ -4229,10 +4652,13 @@ function bindLibrary() {
       const card = document.createElement("article");
       const btn = document.createElement("button");
       btn.className = "tpl-card";
-      btn.innerHTML = (projects ? '<img alt="">' : '<canvas width="220" height="220"></canvas>') + "<span></span><small></small>";
+      const isBaseplate = t.group === "我的底版";
+      btn.innerHTML = (projects || isBaseplate ? '<img alt="">' : '<canvas width="220" height="220"></canvas>') + "<span></span><small></small>";
       btn.querySelector("span").textContent = t.name;
-      btn.querySelector("small").textContent = projects ? t.group + " · " + new Date(t.updated).toLocaleDateString() : t.recipe ? "工坊案例 · " + t.author : t.art ? t.group + " · 双面" : t.group + " · " + palette.name;
-      if (projects) btn.firstChild.src = t.thumb;
+      btn.querySelector("small").textContent = projects ? t.group + " · " + new Date(t.updated).toLocaleDateString()
+        : isBaseplate ? "底版副本 · " + new Date(t.updated).toLocaleDateString()
+        : t.recipe ? "工坊案例 · " + t.author : t.art ? t.group + " · 双面" : t.group + " · " + (palette?.name || "");
+      if (projects || isBaseplate) btn.firstChild.src = t.thumb;
       else if (t.recipe) drawChipOnCanvas(btn.firstChild, "front", 220, t.recipe.spec, t.recipe.faces.front);
       else drawMiniChip(btn.firstChild, { ...state.spec, ...templateStyle(t) }, t);
       btn.onclick = async () => {
@@ -4240,7 +4666,7 @@ function bindLibrary() {
           const recipe = projects ? await projectData("recipes", t.id) : structuredClone(t.recipe);
           if (!recipe) { note.textContent = "项目读取失败"; return; }
           if (!projects) {
-            recipe.plateQueue = state.plateQueue;
+            recipe.plateQueue = isBaseplate ? [] : state.plateQueue;
             recipe.activeTemplate = "custom";
           }
           loadRecipe(recipe);
@@ -4249,6 +4675,7 @@ function bindLibrary() {
           pushHistory(); syncAllUI(); gotoStep(1); set3DCam("iso"); scheduleRegenerate(0);
           const saveLbl = $("#saveProject span");
           if (saveLbl) saveLbl.textContent = "保存项目";
+          if (isBaseplate) toast(`已从底版「${t.name}」新建副本（不会修改原底版）`, 2800);
         } else {
           state.styleGroup = templateGroup(t.id);
           currentProject = null;
@@ -4257,7 +4684,14 @@ function bindLibrary() {
         library.close();
       };
       card.append(btn);
-      if (!projects) {
+      if (!projects && isBaseplate) {
+        const del = document.createElement("button");
+        del.className = "favorite";
+        del.setAttribute("aria-label", "删除底版 " + t.name);
+        del.textContent = "×";
+        del.onclick = () => { deleteSavedBaseplate(t.id); display(); toast(`已删除底版「${t.name}」`); };
+        card.append(del);
+      } else if (!projects) {
         const fav = document.createElement("button");
         fav.className = "favorite";
         fav.setAttribute("aria-label", "收藏 " + t.name);
@@ -4334,127 +4768,355 @@ function bindLibrary() {
 function bindBatchDialog() {
   const dlg = $("#batchDialog");
   if (!dlg) return;
-  $("#openBatchDialog").onclick = () => dlg.showModal();
-  $$("#batchTabs .sub-tab").forEach((b) => {
-    b.onclick = () => {
-      const tab = b.dataset.btab;
-      $$("#batchTabs .sub-tab").forEach((x) => x.classList.toggle("active", x === b));
-      $("#batchSetPane").classList.toggle("hidden", tab !== "set");
-      $("#batchRosterPane").classList.toggle("hidden", tab !== "roster");
-    };
-  });
 
-  $("#btnFillSerial12").onclick = () => {
-    $("#batchRosterInput").value = Array.from({ length: 12 }, (_, i) => `NO.${String(i + 1).padStart(3, "0")}`).join("\n");
-  };
-  $("#btnFillTables10").onclick = () => {
-    $("#batchRosterInput").value = Array.from({ length: 10 }, (_, i) => `${i + 1} 号桌`).join("\n");
+  let activeTab = "set";
+  let manifestRows = [];
+  let pendingQueueMode = null;
+
+  const paletteChoices = () => {
+    const cur = { id: "__keep__", name: "保持底版配色", colors: [...state.spec.palette], slots: { ...state.spec.slot_map } };
+    const sets = (state.presets.chip_set_presets || []).map((p) => ({
+      id: `set_${p.value}`,
+      name: `${p.name || p.value} (${p.value})`,
+      colors: [...p.colors],
+      slots: { ...p.slots },
+    }));
+    const classics = (state.presets.classic_palettes || []).slice(0, 6).map((p) => ({
+      id: `pal_${p.id}`,
+      name: p.name,
+      colors: [...p.colors],
+      slots: { ...p.slots },
+    }));
+    return [cur, ...sets, ...classics];
   };
 
-  $("#btnBatchOpenTray").onclick = () => {
-    const vals = ($("#batchDenoms").value || "").split(/[,，\s]+/).map((s) => s.trim()).filter((s) => /^\d{1,4}$/.test(s)).slice(0, 6);
-    if (vals.length >= 2) {
-      state.tray.labels = vals;
-      state.tray.capacity = Math.max(1, Math.min(20, parseInt($("#batchSetQty").value, 10) || 4));
+  function checkRowReadability(val) {
+    const s = String(val || "").trim();
+    if (!s) return { ok: false, text: "不能为空" };
+    let units = 0;
+    for (const ch of s) units += ch.charCodeAt(0) > 127 ? 1.85 : 1.0;
+    const maxUnits = (Number(state.spec?.diameter_mm || 40) / 40) * 14.5;
+    if (units > maxUnits) return { ok: false, text: "字过长建议缩短" };
+    return { ok: true, text: "可打印" };
+  }
+
+  function populateTargetSelectors() {
+    drawChipOnCanvas($("#batchPreviewFront"), "front", 120, state.spec, state.faces.front);
+    drawChipOnCanvas($("#batchPreviewBack"), "back", 120, state.spec, state.faces.back);
+    const sel = $("#batchTargetFront");
+    sel.replaceChildren();
+    const frontTexts = (state.faces.front?.items || []).filter((x) => x.visible !== false && x.type === "text");
+    const tagged = frontTexts.filter((x) => x.meta?.fieldRole);
+    if (frontTexts.length > 1 && tagged.length !== 1) {
+      sel.add(new Option("-- 请选择要替换的正面文字 --", "__pick__"));
     }
-    dlg.close();
-    state.accessoryMode = "tray";
-    $("#openTray").click();
-  };
+    for (const it of frontTexts) {
+      const rLabel = it.meta?.fieldRole ? ` [${FIELD_ROLE_LABELS[it.meta.fieldRole]}]` : "";
+      const modeLbl = it.meta?.mode && it.meta.mode !== "straight" ? ` · ${WARP_LABELS[it.meta.mode] || it.meta.mode}` : "";
+      sel.add(new Option(`替换「${it.meta?.text || it.label}」${rLabel}${modeLbl}`, it.id));
+    }
+    sel.add(new Option("+ 保留现有全部图层，新增居中文字", "__new__"));
+    if (tagged.length === 1) sel.value = tagged[0].id;
+    else if (frontTexts.length === 1) sel.value = frontTexts[0].id;
+    else if (frontTexts.length === 0) sel.value = "__new__";
+    else sel.value = "__pick__";
+  }
 
-  $("#btnRunBatchSet").onclick = async () => {
-    const rawVals = ($("#batchDenoms").value || "").split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12);
+  function renderManifestTable() {
+    const tbody = $("#batchManifestBody");
+    const choices = paletteChoices();
+    tbody.replaceChildren();
+    let totalChips = 0;
+    let warnCount = 0;
+
+    manifestRows.forEach((row, idx) => {
+      const qty = Math.max(1, parseInt(row.qty, 10) || 1);
+      totalChips += qty;
+      const chk = checkRowReadability(row.value);
+      if (!chk.ok) warnCount++;
+
+      const tr = document.createElement("tr");
+      const palSelHtml = choices.map((c) => `<option value="${c.id}" ${c.id === row.paletteKey ? "selected" : ""}>${c.name}</option>`).join("");
+      tr.innerHTML = `
+        <td>${idx + 1}</td>
+        <td><input type="text" data-k="value" value="" aria-label="第 ${idx + 1} 行文字" /></td>
+        <td><select data-k="paletteKey" aria-label="第 ${idx + 1} 行配色">${palSelHtml}</select></td>
+        <td><input type="number" min="1" step="1" data-k="qty" value="${qty}" aria-label="第 ${idx + 1} 行数量" /></td>
+        <td><span class="batch-row-status ${chk.ok ? "ok" : "warn"}">${chk.text}</span></td>
+        <td class="batch-row-ops">
+          <button type="button" data-op="dup" title="复制一行">复</button>
+          <button type="button" data-op="del" title="删除此行">删</button>
+        </td>`;
+      const valInp = tr.querySelector('[data-k="value"]');
+      valInp.value = row.value;
+      valInp.oninput = () => {
+        row.value = valInp.value;
+        const c2 = checkRowReadability(row.value);
+        const badge = tr.querySelector(".batch-row-status");
+        badge.className = `batch-row-status ${c2.ok ? "ok" : "warn"}`;
+        badge.textContent = c2.text;
+        updateManifestSummary();
+      };
+      tr.querySelector('[data-k="paletteKey"]').onchange = (e) => { row.paletteKey = e.target.value; };
+      tr.querySelector('[data-k="qty"]').oninput = (e) => {
+        const v = parseInt(e.target.value, 10);
+        row.qty = Number.isSafeInteger(v) && v >= 1 ? v : 1;
+        updateManifestSummary();
+      };
+      tr.querySelector('[data-op="dup"]').onclick = () => {
+        manifestRows.splice(idx + 1, 0, { ...structuredClone(row), skuId: uid("sku") });
+        renderManifestTable();
+      };
+      tr.querySelector('[data-op="del"]').onclick = () => {
+        manifestRows.splice(idx, 1);
+        renderManifestTable();
+      };
+      tbody.append(tr);
+    });
+    updateManifestSummary();
+  }
+
+  function updateManifestSummary() {
+    const total = manifestRows.reduce((s, r) => s + Math.max(1, parseInt(r.qty, 10) || 1), 0);
+    const bad = manifestRows.filter((r) => !checkRowReadability(r.value).ok).length;
+    $("#batchManifestSummary").textContent = `整套清单 · ${manifestRows.length} 款 · 共 ${total} 枚${bad ? ` · ${bad} 行需修正` : ""}`;
+    const hasExisting = state.plateQueue.length > 0;
+    $("#batchQueueConflict").classList.toggle("hidden", !hasExisting);
+    $("#batchNormalActions").classList.toggle("hidden", hasExisting);
+    if (hasExisting) {
+      const exQty = state.plateQueue.reduce((s, x) => s + (x.mix_qty || 1), 0);
+      $("#batchConflictText").textContent = `现有混排已有 ${state.plateQueue.length} 款（${exQty} 枚），本次新增 ${manifestRows.length} 款（${total} 枚）：`;
+    }
+  }
+
+  function parseSetIntoManifest() {
+    const rawVals = ($("#batchDenoms").value || "").split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     if (!rawVals.length) return toast("请输入至少 1 个分值");
-    const qty = Math.max(1, Math.min(50, parseInt($("#batchSetQty").value, 10) || 4));
-    const mirrorBack = $("#batchBackMode").value === "mirror";
-    const btn = $("#btnRunBatchSet");
-    btn.disabled = true; btn.textContent = "正在生成整套…";
+    const qty = Math.max(1, parseInt($("#batchSetQty").value, 10) || 20);
+    const presets = state.presets.chip_set_presets || [];
+    manifestRows = rawVals.map((val, idx) => {
+      const matched = presets.find((p) => p.value === val) || presets[idx % Math.max(1, presets.length)];
+      return {
+        skuId: uid("sku"),
+        value: val,
+        qty,
+        paletteKey: matched ? `set_${matched.value}` : "__keep__",
+      };
+    });
+    renderManifestTable();
+  }
+
+  function parseRosterIntoManifest() {
+    const lines = ($("#batchRosterInput").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (!lines.length) return toast("请至少粘贴 1 行文字或编号");
+    const qty = Math.max(1, parseInt($("#batchRosterQty").value, 10) || 1);
+    manifestRows = lines.map((line) => ({
+      skuId: uid("sku"),
+      value: line,
+      qty,
+      paletteKey: "__keep__",
+    }));
+    renderManifestTable();
+  }
+
+  async function compileFaceWithReplacement(faceKey, targetId, newText, colors, slots, origPalette, allowNew) {
+    const face = ensureFaceExtras(getFace(faceKey));
+    const baseSlot = slots.base ?? 0;
+    const hiSlot = highContrastSlot(baseSlot, colors);
+    const targetItem = targetId && targetId !== "__new__"
+      ? face.items.find((x) => x.visible !== false && x.id === targetId)
+      : null;
+
+    const remapLayerSlot = (origSlot, isImage) => {
+      if (isImage) {
+        const origHex = origPalette[origSlot];
+        if (origHex) {
+          let idx = colors.findIndex((c) => c.toUpperCase() === origHex.toUpperCase());
+          if (idx < 0 && colors.length < 8) idx = colors.push(origHex) - 1;
+          if (idx >= 0) return idx;
+          return nearestSlot(origHex, colors);
+        }
+      }
+      const s = Math.min(colors.length - 1, Number(origSlot ?? 1));
+      return colors[s] === colors[baseSlot] ? hiSlot : s;
+    };
+
+    const tempItems = [];
+    for (const it of face.items) {
+      if (it.visible === false) continue;
+      if (targetItem && it.id === targetItem.id) {
+        const fontId = it.meta?.font || state.textFontId || "harmony";
+        const mode = it.meta?.mode || "straight";
+        const isArc = mode === "top_arc" || mode === "bot_arc" || mode === "ring";
+        // Adaptive readable sizing within target zone (never shrinks to microscopic unreadable text)
+        const strLen = String(newText).length;
+        const targetH = isArc ? 0.0 : (strLen <= 2 ? 9.5 : strLen <= 4 ? 8.2 : 6.4);
+        const targetW = isArc ? 19.0 : Math.min(20.0, Math.max(12.0, (state.spec.diameter_mm || 40) * 0.48));
+        const paths = await fetchCrispText(newText, fontId, mode, targetW, targetH);
+        const txtSlot = remapLayerSlot(it.layersRaw?.[0]?.slot, false);
+        tempItems.push({
+          ...structuredClone(it),
+          label: newText.slice(0, 10),
+          meta: { ...it.meta, text: newText },
+          layersRaw: [{ slot: txtSlot, label: newText.slice(0, 10), paths }],
+        });
+      } else if (it.type === "pattern") {
+        const copy = structuredClone(it);
+        if (copy.meta?.pattern) copy.meta.pattern.slot = remapLayerSlot(copy.meta.pattern.slot, false);
+        tempItems.push(copy);
+      } else {
+        const copy = structuredClone(it);
+        const isImg = copy.type === "image";
+        for (const lr of copy.layersRaw || []) lr.slot = remapLayerSlot(lr.slot, isImg);
+        tempItems.push(copy);
+      }
+    }
+
+    if (!targetItem && allowNew) {
+      const strLen = String(newText).length;
+      const targetH = strLen <= 2 ? 9.5 : strLen <= 4 ? 8.2 : 6.4;
+      const paths = await fetchCrispText(newText, state.textFontId || "harmony", "straight", 18.0, targetH);
+      tempItems.unshift({
+        id: uid("txt"),
+        type: "text",
+        label: newText.slice(0, 10),
+        meta: { kind: "text", text: newText, font: state.textFontId || "harmony", mode: "straight" },
+        layersRaw: [{ slot: hiSlot, label: newText.slice(0, 10), paths }],
+        transform: defaultTf(),
+        visible: true,
+      });
+    }
+
+    // Compile layers in exact foreground -> keepout -> pattern -> field order!
+    const tmpSpec = { ...state.spec, palette: colors, slot_map: slots };
+    const fgLayers = [];
+    const patLayers = [];
+    for (const it of tempItems) {
+      if (it.type === "pattern") {
+        const res = compilePatternItem(it.meta?.pattern, tmpSpec);
+        for (const lr of res.layers || []) patLayers.push({ slot: lr.slot, paths: lr.paths });
+      } else {
+        for (const lr of getItemCompiled(it)) fgLayers.push({ slot: lr.slot, paths: lr.paths });
+      }
+    }
+    const fieldLayers = face.field?.kind && face.field.kind !== "none"
+      ? compileFieldPartition({ ...face.field, slot: remapLayerSlot(face.field.slot, false) }, tmpSpec, baseSlot, hiSlot)
+      : [];
+    const hasBg = patLayers.length > 0 || fieldLayers.length > 0;
+    const koLayer = hasBg ? buildKeepoutLayer(face.keepout || { mode: "auto" }, tmpSpec, tempItems, baseSlot, getItemCompiled) : null;
+    const out = [...fgLayers];
+    if (koLayer) out.push({ slot: koLayer.slot, paths: koLayer.paths });
+    out.push(...patLayers, ...fieldLayers);
+    return out;
+  }
+
+  async function executeBatch(mode) {
+    const targetFront = $("#batchTargetFront").value;
+    if (targetFront === "__pick__") return toast("正面有多段文字，请先在上方确认要替换哪一段");
+    if (!manifestRows.length) return toast("清单为空，请先解析或添加至少 1 行");
+    const badRow = manifestRows.find((r) => !checkRowReadability(r.value).ok);
+    if (badRow) return toast(`「${badRow.value || "空行"}」未通过可读性检查（${checkRowReadability(badRow.value).text}），请修正后再生成`, 3600);
+
+    const backMode = $("#batchBackMode").value;
+    const choices = paletteChoices();
+    const baseSpec = buildPayloadSpec();
+    const origPalette = [...state.spec.palette];
+    const buttons = ["#btnRunBatchManifest", "#btnBatchAppend", "#btnBatchReplace"].map((s) => $(s)).filter(Boolean);
+    buttons.forEach((b) => { b.disabled = true; });
     try {
-      const presets = state.presets.chip_set_presets || [];
-      const baseSpec = buildPayloadSpec();
-      const newQueue = [];
-      for (let i = 0; i < rawVals.length; i++) {
-        const val = rawVals[i];
-        const palPreset = presets.find((p) => p.value === val) || presets[i % Math.max(1, presets.length)];
-        const colors = palPreset ? [...palPreset.colors] : [...state.spec.palette];
-        const slots = palPreset ? { ...palPreset.slots } : { ...state.spec.slot_map };
-        const txtSlot = highContrastSlot(slots.base ?? 0, colors);
-        const fPaths = await fetchCrispText(val, "narrow", "straight", 18.0, 9.0);
-        const frontLayers = [{ slot: txtSlot, paths: fPaths }];
-        const backLayers = mirrorBack ? [{ slot: txtSlot, paths: fPaths }] : structuredClone(baseSpec.back_layers || []);
-        newQueue.push({
+      const builtSpecs = [];
+      const backTagged = (state.faces.back?.items || []).find((x) => x.visible !== false && x.type === "text" && x.meta?.fieldRole);
+      const backAnyTxt = (state.faces.back?.items || []).find((x) => x.visible !== false && x.type === "text");
+
+      for (const row of manifestRows) {
+        const palObj = choices.find((c) => c.id === row.paletteKey) || choices[0];
+        const colors = [...palObj.colors];
+        const slots = { ...state.spec.slot_map, ...palObj.slots };
+        const frontLayers = await compileFaceWithReplacement("front", targetFront, row.value, colors, slots, origPalette, targetFront === "__new__");
+        let backLayers;
+        if (backMode === "keep") {
+          backLayers = await compileFaceWithReplacement("back", null, row.value, colors, slots, origPalette, false);
+        } else if (backMode === "sync") {
+          backLayers = await compileFaceWithReplacement("back", backTagged?.id || null, row.value, colors, slots, origPalette, false);
+        } else {
+          backLayers = await compileFaceWithReplacement("back", backTagged?.id || backAnyTxt?.id || "__new__", row.value, colors, slots, origPalette, !(backTagged || backAnyTxt));
+        }
+        builtSpecs.push({
           ...structuredClone(baseSpec),
           plate_count: 1,
           palette: colors,
           slot_map: slots,
           front_layers: frontLayers,
           back_layers: backLayers,
-          mix_qty: qty,
-          mix_name: `${val} 分`,
+          sku_id: row.skuId,
+          mix_qty: Math.max(1, parseInt(row.qty, 10) || 1),
+          mix_name: String(row.value).trim(),
+          tray_label: String(row.value).trim(),
         });
       }
-      state.plateQueue = newQueue;
+
+      if (mode === "append") state.plateQueue = [...state.plateQueue, ...builtSpecs];
+      else state.plateQueue = builtSpecs;
+
       dlg.close();
       pushHistory();
       renderStep4UI();
       await previewMixedPlate();
-      toast(`已生成 ${newQueue.length} 款分值 × ${qty} 枚整套混排！`, 3200);
+      const total = state.plateQueue.reduce((s, x) => s + (x.mix_qty || 1), 0);
+      toast(`已生成 ${state.plateQueue.length} 款共 ${total} 枚（已保底版并按 4 色智能分盘，Ctrl+Z 可一步撤销）`, 3600);
     } catch (err) {
-      toast(friendlyError(err, "整套生成失败"), 3200);
+      toast(friendlyError(err, "批量生成失败，已保留原队列"), 3400);
     } finally {
-      btn.disabled = false; btn.textContent = "生成整套并混排";
+      buttons.forEach((b) => { b.disabled = false; });
     }
+  }
+
+  $("#openBatchDialog").onclick = () => {
+    populateTargetSelectors();
+    if (!manifestRows.length) parseSetIntoManifest();
+    else renderManifestTable();
+    dlg.showModal();
   };
 
-  $("#btnRunBatchRoster").onclick = async () => {
-    const lines = ($("#batchRosterInput").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 40);
-    if (!lines.length) return toast("请至少粘贴 1 行文字或编号");
-    const qty = Math.max(1, Math.min(20, parseInt($("#batchRosterQty").value, 10) || 1));
-    const bothSides = $("#batchRosterSide").value === "both";
-    const btn = $("#btnRunBatchRoster");
-    btn.disabled = true; btn.textContent = `正在生成 ${lines.length} 款…`;
-    try {
-      const baseSpec = buildPayloadSpec();
-      const baseSlot = state.spec.slot_map.base ?? 0;
-      const hiSlot = highContrastSlot(baseSlot, state.spec.palette);
-      const frontTextItem = state.faces.front.items.find((x) => x.visible !== false && x.type === "text");
-      const fontId = frontTextItem?.meta?.font || state.textFontId || "harmony";
-      const txtMode = frontTextItem?.meta?.mode || "straight";
-      const tf = frontTextItem?.transform ? { ...frontTextItem.transform } : defaultTf();
-      const txtSlot = frontTextItem?.layersRaw?.[0]?.slot ?? hiSlot;
-      const keepOtherFront = state.faces.front.items.filter((x) => x.visible !== false && x !== frontTextItem);
+  $$("#batchTabs .sub-tab").forEach((b) => {
+    b.onclick = () => {
+      activeTab = b.dataset.btab;
+      $$("#batchTabs .sub-tab").forEach((x) => x.classList.toggle("active", x === b));
+      $("#batchSetPane").classList.toggle("hidden", activeTab !== "set");
+      $("#batchRosterPane").classList.toggle("hidden", activeTab !== "roster");
+    };
+  });
 
-      const newQueue = [];
-      for (const line of lines) {
-        const paths = await fetchCrispText(line, fontId, txtMode, txtMode === "straight" ? 18.0 : 19.0, txtMode === "straight" ? 7.0 : 0.0);
-        const placedTxt = { slot: txtSlot, paths: transformPaths(paths, tf) };
-        const frontLayers = [];
-        for (const ot of keepOtherFront) {
-          for (const lr of getItemCompiled(ot)) frontLayers.push({ slot: lr.slot, paths: lr.paths });
-        }
-        frontLayers.push(placedTxt);
-        const backLayers = bothSides ? [structuredClone(placedTxt)] : structuredClone(baseSpec.back_layers || []);
-        newQueue.push({
-          ...structuredClone(baseSpec),
-          plate_count: 1,
-          front_layers: frontLayers,
-          back_layers: backLayers,
-          mix_qty: qty,
-          mix_name: line.slice(0, 12),
-        });
-      }
-      state.plateQueue = newQueue;
-      dlg.close();
-      pushHistory();
-      renderStep4UI();
-      await previewMixedPlate();
-      toast(`已批量生成 ${newQueue.length} 款名单筹码，可直接导出全部盘 ZIP！`, 3400);
-    } catch (err) {
-      toast(friendlyError(err, "批量生成失败"), 3200);
-    } finally {
-      btn.disabled = false; btn.textContent = "批量生成整盘混排";
-    }
+  $("#btnFillSerial12").onclick = () => {
+    $("#batchRosterInput").value = Array.from({ length: 12 }, (_, i) => `NO.${String(i + 1).padStart(3, "0")}`).join("\n");
+    parseRosterIntoManifest();
   };
+  $("#btnFillTables10").onclick = () => {
+    $("#batchRosterInput").value = Array.from({ length: 10 }, (_, i) => `${i + 1} 号桌`).join("\n");
+    parseRosterIntoManifest();
+  };
+  $("#btnParseBatchSet").onclick = parseSetIntoManifest;
+  $("#btnParseBatchRoster").onclick = parseRosterIntoManifest;
+  $("#btnManifestAddRow").onclick = () => {
+    manifestRows.push({ skuId: uid("sku"), value: String(manifestRows.length + 1), qty: 20, paletteKey: "__keep__" });
+    renderManifestTable();
+  };
+  $("#btnManifestUnifyQty").onclick = () => {
+    const q = Math.max(1, parseInt(activeTab === "set" ? $("#batchSetQty").value : $("#batchRosterQty").value, 10) || 20);
+    manifestRows.forEach((r) => { r.qty = q; });
+    renderManifestTable();
+    toast(`已将全部 ${manifestRows.length} 行数量统一为 ${q} 枚`);
+  };
+
+  $("#btnBatchOpenTray").onclick = () => {
+    dlg.close();
+    state.accessoryMode = "tray";
+    $("#openTray").click();
+  };
+  $("#btnRunBatchManifest").onclick = () => executeBatch("replace");
+  $("#btnBatchReplace").onclick = () => executeBatch("replace");
+  $("#btnBatchAppend").onclick = () => executeBatch("append");
+  $("#btnBatchCancelConflict").onclick = () => dlg.close();
 }
 
 function bindTray() {
@@ -4537,9 +5199,9 @@ function bindTray() {
     labels.style.gridTemplateColumns = "repeat(" + (count.value === "4" ? 2 : Math.min(3, +count.value)) + ",1fr)";
     for (let i = 0; i < +count.value; i++) {
       const input = document.createElement("input");
-      input.maxLength = 4; input.inputMode = "numeric";
+      input.maxLength = 12;
       input.value = state.tray.labels[i] ?? ["1", "5", "25", "100", "500", "1000"][i];
-      input.setAttribute("aria-label", "第 " + (i + 1) + " 格面值");
+      input.setAttribute("aria-label", "第 " + (i + 1) + " 格标签");
       labels.append(input);
     }
   }
@@ -4563,14 +5225,11 @@ function bindTray() {
       download.textContent = "下载展示架 .3MF";
       stats.textContent = "正在生成展示架…";
     } else {
-      $("#trayTotal").textContent = count.value + " 排 × " + capacity.value + " 枚 · 共 " + count.value*capacity.value + " 枚";
-      $("#trayCaption").textContent = part.value === "loaded" ? "分色示意 · 筹码不随盒子导出" : part.value === "lid" ? "顶面朝下免支撑 · 含 0.35 mm 防粘口导角" : "双端取筹口 · 正面凹刻面值";
-      kit.textContent = "下载整套 · 底座和上盖 ZIP";
+      $("#trayTotal").textContent = count.value + " 排 × " + capacity.value + " 枚 · 格位容量 " + count.value*capacity.value + " 枚";
+      $("#trayCaption").textContent = part.value === "loaded" ? "分色示意 · 筹码不随盒子导出" : part.value === "lid" ? "顶面朝下免支撑 · 含 0.35 mm 防粘口导角" : "双端取筹口 · 正面凹刻格号/面值";
+      kit.textContent = "下载本盒 · 底座和上盖 ZIP";
       download.textContent = part.value === "lid" ? "仅下载上盖" : "仅下载底座";
-      const values = Array.from(labels.children, x => x.value.trim());
-      if (values.some(x => !/^\d{1,4}$/.test(x))) {
-        stats.textContent = "每格请输入 1 至 4 位数字。"; return;
-      }
+      const values = Array.from(labels.children, x => x.value.trim() || "1");
       state.tray = { labels: values, capacity: +capacity.value, stack: stack.value, fit: fitSel.value, color: colorSel.value };
       pushHistory();
       stats.textContent = "正在生成收纳盒…";
@@ -4623,9 +5282,12 @@ function bindTray() {
           stats.textContent = `适配 Ø${st.chip_mm[0]} × ${st.chip_mm[1]} mm 筹码\n卡槽宽 ${st.slot_width_mm} mm · 展架 ${st.bbox_mm.join(" × ")} mm\n14° 仰角一体打印，无需任何支撑。`;
         } else {
           stack.placeholder = "自动 · " + (st.chip_mm[1]*state.tray.capacity).toFixed(1) + " mm";
+          const mappedNote = (st.slot_mapping || []).some((m) => m.mapped)
+            ? "\n格位刻号对照：" + st.slot_mapping.map((m) => `${m.engrave}→${m.display}`).join(" / ")
+            : "";
           stats.textContent = (st.lug ? "挂耳朝上 · " : "") + "槽长 " + st.span + " mm（含 1.2 mm 余量）\n" +
             (part.value === "lid" ? "上盖 " : "底座 ") + st.bbox_mm.join(" × ") + " mm\n" +
-            "合盖高 " + st.closed_height + " mm · 盖口单边间隙 " + (st.clearance_mm ?? 0.25) + " mm";
+            "合盖高 " + st.closed_height + " mm · 盖口单边间隙 " + (st.clearance_mm ?? 0.25) + " mm" + mappedNote;
         }
         kit.disabled = download.disabled = fitRingBtn.disabled = false;
         $("#saveTray").disabled = false;
@@ -4641,16 +5303,88 @@ function bindTray() {
     };
   });
 
-  $("#openTray").onclick = () => {
-    const maxRows = Math.floor(217 / (frameWidth(state.spec) + 3.2));
+  let linkedPlan = null;
+  let activeBoxIdx = 0;
+
+  async function syncQueueTrayBanner() {
+    const banner = $("#trayQueueBanner");
+    if (!banner) return;
+    if (state.accessoryMode !== "tray" || !state.plateQueue.length) {
+      banner.classList.add("hidden");
+      linkedPlan = null;
+      return;
+    }
+    try {
+      linkedPlan = await apiPostJson("plan-tray", { chips: mixedChips(), capacity: +capacity.value || 20, fit: fitSel.value || "standard" });
+      banner.classList.remove("hidden");
+      const splitTxt = linkedPlan.boxes.map((b) => `${b.row_count}排`).join(" + ");
+      $("#trayQueueSummary").textContent = `已联动整套清单：装入 ${linkedPlan.loaded_total} 枚 / 标准格容量 ${linkedPlan.nominal_capacity} 枚 · 自动均衡拆为 ${linkedPlan.box_count} 盒（${splitTxt}）`;
+      const tabs = $("#trayBoxTabs");
+      tabs.replaceChildren();
+      linkedPlan.boxes.forEach((b, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.classList.toggle("active", idx === activeBoxIdx);
+        btn.textContent = `盒 ${b.box_index} (${b.row_count}排 · ${b.loaded_qty}枚)`;
+        btn.onclick = () => {
+          activeBoxIdx = idx;
+          state.tray.labels = b.rows.map((r) => r.display_label);
+          count.value = String(b.row_count);
+          drawFields();
+          syncQueueTrayBanner();
+          refresh();
+        };
+        tabs.append(btn);
+      });
+    } catch {
+      banner.classList.add("hidden");
+    }
+  }
+
+  if ($("#btnDownloadMultiBoxZip")) {
+    $("#btnDownloadMultiBoxZip").onclick = async () => {
+      if (!state.plateQueue.length) return;
+      const btn = $("#btnDownloadMultiBoxZip");
+      btn.disabled = true; btn.textContent = "正在打包全部配套盒…";
+      try {
+        const file = await apiDownload("export/tray-3mf", {
+          spec: state.spec,
+          thumbnail_png_b64: captureTrayThumbB64(),
+          recipe_json: designRecipe(true),
+          tray: { mode: "tray", capacity: +capacity.value || 20, fit: fitSel.value || "standard", color: colorSel.value, multi_box_chips: mixedChips() },
+        }, "chip_boxes_all.zip");
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(file.blob); a.download = file.filename; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        toast("已下载全部配套收纳盒与格位对照表 ZIP！", 3200);
+      } catch (err) { stats.textContent = friendlyError(err, "多盒打包失败"); }
+      finally { btn.disabled = false; btn.textContent = "下载全部配套盒与清单 ZIP"; }
+    };
+  }
+
+  $("#openTray").onclick = async () => {
+    const maxRows = Math.max(1, Math.min(6, Math.floor(217 / (frameWidth(state.spec) + 3.2))));
     for (const option of count.options) option.disabled = +option.value > maxRows;
-    count.value = Math.min(maxRows, state.tray.labels.length);
-    capacity.value = state.tray.capacity;
+    capacity.value = state.tray.capacity || 20;
     stack.value = state.tray.stack || "";
     fitSel.value = state.tray.fit || "standard";
     populateTrayColors();
-    drawFields();
     syncAccessoryModeUI();
+    activeBoxIdx = 0;
+    if (state.plateQueue.length && state.accessoryMode === "tray") {
+      await syncQueueTrayBanner();
+      if (linkedPlan?.boxes?.[0]) {
+        const b0 = linkedPlan.boxes[0];
+        state.tray.labels = b0.rows.map((r) => r.display_label);
+        count.value = String(b0.row_count);
+      } else {
+        count.value = String(Math.min(maxRows, state.tray.labels.length));
+      }
+    } else {
+      $("#trayQueueBanner")?.classList.add("hidden");
+      count.value = String(Math.min(maxRows, state.tray.labels.length));
+    }
+    drawFields();
     dialog.showModal();
     viewer ??= createStudioViewer(canvas);
     refresh();
@@ -4678,20 +5412,982 @@ function bindTray() {
   };
 }
 
+/* ---- Composable Pattern Studio (Field Partitions + Base Motifs + Repeat Rules + Keepout) ---- */
+function getActivePatternItem(faceKey = state.activeFace) {
+  const f = ensureFaceExtras(getFace(faceKey));
+  return f.items.find((x) => x.visible !== false && x.type === "pattern") || null;
+}
+
+function drawMotifThumb(canvas, paths, fill = "#1D4D42") {
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (!paths || !paths.length) return;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of paths) {
+    for (const [x, y] of p.outer || []) {
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+  }
+  if (!isFinite(minX)) return;
+  const bw = Math.max(1, maxX - minX);
+  const bh = Math.max(1, maxY - minY);
+  const sc = Math.min((w - 14) / bw, (h - 14) / bh);
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  ctx.save();
+  ctx.translate(w * 0.5, h * 0.5);
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  for (const p of paths) {
+    const addRing = (ring) => {
+      if (!ring || ring.length < 3) return;
+      ctx.moveTo((ring[0][0] - cx) * sc, -(ring[0][1] - cy) * sc);
+      for (let i = 1; i < ring.length; i++) ctx.lineTo((ring[i][0] - cx) * sc, -(ring[i][1] - cy) * sc);
+      ctx.closePath();
+    };
+    addRing(p.outer);
+    for (const hole of p.holes || []) addRing(hole);
+  }
+  ctx.fill("evenodd");
+  ctx.restore();
+}
+
+function defaultPatternForMotif(motifId, slot) {
+  if (motifId === "leaf") {
+    return {
+      motifId: "leaf",
+      label: "单叶",
+      mode: "perimeter",
+      count: 14,
+      spacingMm: 2.2,
+      scale: 1.0,
+      angleDeg: 26,
+      tileAngleDeg: 30,
+      mirror: "alternate",
+      orientation: "tangent",
+      stagger: true,
+      slot,
+      hiddenInstances: [],
+      motifParams: { ...BASE_MOTIFS[0].defaults },
+    };
+  }
+  if (motifId === "zigzag") {
+    return {
+      motifId: "zigzag",
+      label: "折线山脊",
+      mode: "perimeter",
+      count: 12,
+      spacingMm: 2.4,
+      scale: 1.0,
+      angleDeg: 0,
+      tileAngleDeg: 0,
+      mirror: "none",
+      orientation: "tangent",
+      stagger: true,
+      slot,
+      hiddenInstances: [],
+      motifParams: { ...BASE_MOTIFS[1].defaults },
+    };
+  }
+  return {
+    motifId: "arch",
+    label: "拱门窗框",
+    mode: "single",
+    count: 8,
+    spacingMm: 2.4,
+    scale: 1.0,
+    angleDeg: 0,
+    tileAngleDeg: 0,
+    mirror: "none",
+    orientation: "upright",
+    stagger: true,
+    slot,
+    hiddenInstances: [],
+    motifParams: { ...BASE_MOTIFS[2].defaults },
+  };
+}
+
+function applyPatternMotifToFace(patCfg, labelName) {
+  const face = ensureFaceExtras(getFace());
+  const existing = getActivePatternItem();
+  if (existing) {
+    existing.label = labelName || patCfg.label || "花纹";
+    existing.meta = { ...(existing.meta || {}), kind: "pattern", pattern: patCfg };
+  } else {
+    face.items.push({
+      id: uid("pat"),
+      type: "pattern",
+      label: labelName || patCfg.label || "花纹",
+      layersRaw: [],
+      meta: { kind: "pattern", pattern: patCfg },
+      transform: defaultTf(),
+      visible: true,
+    });
+  }
+  // If user chose arch single frame, automatically suggest arch keepout if none set
+  if (patCfg.motifId === "arch" && patCfg.mode === "single" && (!face.keepout || face.keepout.mode === "none")) {
+    face.keepout = { mode: "arch" };
+  }
+  pushHistory();
+  renderPatternUI();
+  renderFaceItemsUI();
+  draw2D();
+  scheduleRegenerate(40);
+}
+
+function renderPatternUI() {
+  if (!state.spec) return;
+  const face = ensureFaceExtras(getFace());
+  const pal = state.spec.palette || ["#1F2227", "#C99B3B"];
+  const baseSlot = state.spec.slot_map?.base ?? 0;
+  const hiSlot = highContrastSlot(baseSlot, pal);
+
+  // 1. Field Partitions + Color Dots
+  const fg = $("#fieldPartitionGrid");
+  if (fg) {
+    const curKind = face.field?.kind || "none";
+    fg.innerHTML = FIELD_PARTITIONS.map((fp) =>
+      `<button class="pill-btn ${curKind === fp.id ? "active" : ""}" data-fpart="${fp.id}" type="button">${fp.name}</button>`
+    ).join("");
+    fg.querySelectorAll("[data-fpart]").forEach((b) => {
+      b.onclick = () => {
+        const k = b.dataset.fpart;
+        const curSlot = face.field?.slot !== undefined ? face.field.slot : hiSlot;
+        face.field = k === "none" ? { kind: "none" } : { kind: k, slot: curSlot === baseSlot ? hiSlot : curSlot };
+        pushHistory(); renderPatternUI(); draw2D(); scheduleRegenerate(40);
+      };
+    });
+  }
+  const fdots = $("#fieldColorDots");
+  if (fdots) {
+    const activeFieldSlot = face.field?.slot ?? hiSlot;
+    fdots.innerHTML = pal.map((hex, i) =>
+      `<button class="slot-dot-pick ${activeFieldSlot === i ? "active" : ""}" style="background:${hex}" data-fslot="${i}" title="${swatchName(hex)}" type="button"></button>`
+    ).join("");
+    fdots.querySelectorAll("[data-fslot]").forEach((b) => {
+      b.onclick = () => {
+        const ns = Number(b.dataset.fslot);
+        if (!face.field || face.field.kind === "none") face.field = { kind: "split_v", slot: ns };
+        else face.field.slot = ns;
+        pushHistory(); renderPatternUI(); draw2D(); scheduleRegenerate(40);
+      };
+    });
+  }
+
+  // 2. Base Motif Cards (live mini-canvas previews)
+  const activePatItem = getActivePatternItem();
+  const pat = activePatItem?.meta?.pattern || null;
+  const mg = $("#baseMotifGrid");
+  if (mg) {
+    mg.replaceChildren();
+    for (const bm of BASE_MOTIFS) {
+      const active = pat && pat.motifId === bm.id;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `motif-card ${active ? "active" : ""}`;
+      card.dataset.motif = bm.id;
+      card.title = bm.desc;
+      const cvs = document.createElement("canvas");
+      cvs.width = 72; cvs.height = 56;
+      const span = document.createElement("span");
+      span.textContent = bm.name;
+      card.append(cvs, span);
+      drawMotifThumb(cvs, buildBaseMotifPaths(bm.id, bm.defaults), active ? "#1D4D42" : "#32423D");
+      card.onclick = () => {
+        const prevSlot = pat?.slot ?? hiSlot;
+        const nextCfg = defaultPatternForMotif(bm.id, prevSlot === baseSlot ? hiSlot : prevSlot);
+        applyPatternMotifToFace(nextCfg, bm.name);
+      };
+      mg.append(card);
+    }
+  }
+
+  // 3. My Saved Motifs Library (Immutable Snapshot Apply)
+  const savedMotifs = loadSavedMotifs();
+  const myBar = $("#myMotifsBar"), myList = $("#myMotifsList");
+  if (myBar && myList) {
+    myBar.classList.toggle("hidden", savedMotifs.length === 0);
+    myList.replaceChildren();
+    for (const m of savedMotifs) {
+      const isAct = pat && pat.motifId === "custom" && pat.savedMotifId === m.id;
+      const chip = document.createElement("div");
+      chip.className = `my-motif-chip ${isAct ? "active" : ""}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "my-motif-apply";
+      const cvs = document.createElement("canvas");
+      cvs.width = 36; cvs.height = 36;
+      drawMotifThumb(cvs, m.paths, "#1D4D42");
+      const lbl = document.createElement("span");
+      lbl.textContent = m.name;
+      btn.append(cvs, lbl);
+      btn.onclick = () => {
+        const nextCfg = {
+          ...(pat ? structuredClone(pat) : defaultPatternForMotif("leaf", hiSlot)),
+          motifId: "custom",
+          savedMotifId: m.id,
+          label: m.name,
+          motifPaths: JSON.parse(JSON.stringify(m.paths || [])),
+          studioShapes: m.studioShapes ? JSON.parse(JSON.stringify(m.studioShapes)) : null,
+        };
+        applyPatternMotifToFace(nextCfg, m.name);
+        toast(`已应用「${m.name}」（快照独立保存，后续修改库不影响本作品）`, 2600);
+      };
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "my-motif-del";
+      del.textContent = "×";
+      del.title = "从我的纹样库移除";
+      del.onclick = (e) => {
+        e.stopPropagation();
+        deleteCustomMotif(m.id);
+        renderPatternUI();
+        toast(`已移除「${m.name}」`);
+      };
+      chip.append(btn, del);
+      myList.append(chip);
+    }
+  }
+
+  // 4. Active Live Pattern Editor
+  const box = $("#patternEditorBox");
+  if (box) {
+    box.classList.toggle("hidden", !pat);
+    if (pat) {
+      $("#activeMotifLabel").textContent = `当前单元 · ${pat.label || BASE_MOTIFS.find((b) => b.id === pat.motifId)?.name || "自造花样"}`;
+
+      // Repeat modes
+      const rg = $("#repeatModeGrid");
+      if (rg) {
+        rg.innerHTML = REPEAT_MODES.map((rm) =>
+          `<button class="pill-btn ${pat.mode === rm.id ? "active" : ""}" data-rmode="${rm.id}" type="button">${rm.name}</button>`
+        ).join("");
+        rg.querySelectorAll("[data-rmode]").forEach((b) => {
+          b.onclick = () => {
+            pat.mode = b.dataset.rmode;
+            if (pat.mode === "tile" && !pat.spacingMm) pat.spacingMm = 2.4;
+            if (pat.mode === "tile" && pat.scale > 1.0) pat.scale = 0.8;
+            if (pat.mode === "perimeter" && !pat.count) pat.count = 14;
+            pushHistory(); renderPatternUI(); draw2D(); scheduleRegenerate(40);
+          };
+        });
+      }
+
+      const compiled = compilePatternItem(pat, state.spec);
+      const info = compiled.metaInfo || {};
+
+      const isCountMode = pat.mode === "perimeter" || pat.mode === "ring";
+      const isTileMode = pat.mode === "tile";
+      $("#patCountRow")?.classList.toggle("hidden", !isCountMode);
+      $("#patSpacingRow")?.classList.toggle("hidden", !isTileMode);
+      $("#patTileAngleRow")?.classList.toggle("hidden", !isTileMode);
+      $("#patOrientWrap")?.classList.toggle("hidden", !isCountMode);
+
+      const rngCount = $("#rngPatCount");
+      if (rngCount && isCountMode) {
+        rngCount.max = String(Math.max(8, Math.min(28, info.safeMaxCount || 24)));
+        rngCount.value = String(Math.min(Number(pat.count || 12), Number(rngCount.max)));
+        $("#valPatCount").textContent = rngCount.value;
+      }
+      if ($("#rngPatSpacing") && isTileMode) {
+        $("#rngPatSpacing").value = String(pat.spacingMm ?? 2.2);
+        $("#valPatSpacing").textContent = Number(pat.spacingMm ?? 2.2).toFixed(1);
+      }
+      if ($("#rngPatScale")) {
+        $("#rngPatScale").value = String(pat.scale ?? 1.0);
+        $("#valPatScale").textContent = `${Math.round((pat.scale ?? 1.0) * 100)}%`;
+      }
+      if ($("#rngPatAngle")) {
+        $("#rngPatAngle").value = String(pat.angleDeg ?? 0);
+        $("#valPatAngle").textContent = `${Math.round(pat.angleDeg ?? 0)}°`;
+      }
+      if ($("#rngPatTileAngle") && isTileMode) {
+        $("#rngPatTileAngle").value = String(pat.tileAngleDeg ?? 0);
+        $("#valPatTileAngle").textContent = `${Math.round(pat.tileAngleDeg ?? 0)}°`;
+      }
+      if ($("#selPatMirror")) $("#selPatMirror").value = pat.mirror || "none";
+      if ($("#selPatOrient")) $("#selPatOrient").value = pat.orientation || "tangent";
+
+      // Motif-specific parametric shape controls
+      const spWrap = $("#motifShapeParams");
+      if (spWrap) {
+        spWrap.replaceChildren();
+        const mp = pat.motifParams || (pat.motifParams = {});
+        const addToggle = (label, checked, onChange) => {
+          const lb = document.createElement("label");
+          lb.className = "mini-chk";
+          const inp = document.createElement("input");
+          inp.type = "checkbox"; inp.checked = Boolean(checked);
+          inp.onchange = () => { onChange(inp.checked); pushHistory(); renderPatternUI(); draw2D(); scheduleRegenerate(40); };
+          lb.append(inp, document.createTextNode(label));
+          spWrap.append(lb);
+        };
+        const addSelect = (label, opts, val, onChange) => {
+          const lb = document.createElement("label");
+          lb.className = "mini-field";
+          lb.innerHTML = `<span>${label}</span>`;
+          const sel = document.createElement("select");
+          sel.className = "mini-select";
+          for (const [v, t] of opts) sel.add(new Option(t, v));
+          sel.value = String(val);
+          sel.onchange = () => { onChange(sel.value); pushHistory(); renderPatternUI(); draw2D(); scheduleRegenerate(40); };
+          lb.append(sel);
+          spWrap.append(lb);
+        };
+        if (pat.motifId === "leaf") {
+          addSelect("叶形", [["2.0", "修长"], ["2.5", "均衡"], ["3.4", "饱满"]], String(mp.widthMm ?? 2.5), (v) => { mp.widthMm = parseFloat(v); });
+          addToggle("叶脉镂空", Boolean(mp.vein), (v) => { mp.vein = v; if (v && (mp.widthMm ?? 2.5) < 3.1) mp.widthMm = 3.2; });
+        } else if (pat.motifId === "zigzag") {
+          addSelect("峰数", [["1", "单峰"], ["2", "双峰"], ["3", "三峰"]], String(mp.peaks ?? 2), (v) => { mp.peaks = parseInt(v, 10); });
+          addToggle("实心山峰", Boolean(mp.closed), (v) => { mp.closed = v; });
+        } else if (pat.motifId === "arch") {
+          addToggle("实心徽章底", Boolean(mp.filled), (v) => { mp.filled = v; });
+        }
+      }
+
+      // Pattern color dots
+      const pdots = $("#patColorDots");
+      if (pdots) {
+        pdots.innerHTML = pal.map((hex, i) =>
+          `<button class="slot-dot-pick ${(pat.slot ?? 1) === i ? "active" : ""}" style="background:${hex}" data-pslot="${i}" title="${swatchName(hex)}" type="button"></button>`
+        ).join("");
+        pdots.querySelectorAll("[data-pslot]").forEach((b) => {
+          b.onclick = () => {
+            pat.slot = Number(b.dataset.pslot);
+            pushHistory(); renderPatternUI(); draw2D(); scheduleRegenerate(40);
+          };
+        });
+      }
+
+      // Single-instance unlink toggle (12 o'clock #0 instance)
+      const topBtn = $("#btnToggleTopInst");
+      if (topBtn) {
+        const isHidden0 = Array.isArray(pat.hiddenInstances) && pat.hiddenInstances.includes(0);
+        topBtn.classList.toggle("active", isHidden0);
+        topBtn.textContent = isHidden0 ? "恢复 12 点首件" : "隐藏 12 点首件";
+      }
+
+      // Guard / perimeter readout
+      const guard = $("#patGuardNote");
+      if (guard) {
+        const msgs = [];
+        if (info.clamped) msgs.push(`当前周长 ${info.perimeterMm} mm，为防相邻粘连已自动限为 ${info.safeMaxCount} 份`);
+        else if (isCountMode && info.perimeterMm) msgs.push(`沿真实轮廓等距排布 ${info.instanceCount} 件（周长 ${info.perimeterMm} mm）`);
+        else if (isTileMode) msgs.push(`平铺 ${info.instanceCount} 件 · 已随外形自动裁切`);
+        if (state.spec.hole_style === "inner_hole") msgs.push("已自动避开顶部穿孔");
+        guard.textContent = msgs.join(" · ");
+        guard.classList.toggle("hidden", !msgs.length);
+      }
+    }
+  }
+
+  // 5. Keepout Window Mode
+  const kg = $("#keepoutModeGrid");
+  if (kg) {
+    const curK = face.keepout?.mode || "auto";
+    kg.innerHTML = KEEPOUT_MODES.map((km) =>
+      `<button class="pill-btn ${curK === km.id ? "active" : ""}" data-kmode="${km.id}" type="button">${km.name}</button>`
+    ).join("");
+    kg.querySelectorAll("[data-kmode]").forEach((b) => {
+      b.onclick = () => {
+        face.keepout = { ...(face.keepout || {}), mode: b.dataset.kmode };
+        pushHistory(); renderPatternUI(); draw2D(); scheduleRegenerate(40);
+      };
+    });
+  }
+
+  // 6. Classic Rim Borders quick grid (inside collapsed <details>)
+  const bg = $("#patternBorderGrid");
+  if (bg) {
+    bg.innerHTML = BORDERS.map((bd) =>
+      `<button class="pill-btn ${state.spec.rim_style === bd.rim && state.spec.rim_count === bd.rimCount ? "active" : ""}" data-brim="${bd.rim}" data-bcnt="${bd.rimCount}" type="button">${bd.name}</button>`
+    ).join("");
+    bg.querySelectorAll("[data-brim]").forEach((b) => {
+      b.onclick = () => {
+        state.spec.rim_style = b.dataset.brim;
+        state.spec.rim_count = Number(b.dataset.bcnt);
+        if (["checker", "capsules", "diamonds", "chevrons"].includes(state.spec.rim_style)) state.spec.inner_ring_style = "none";
+        state.activeTemplate = "custom";
+        pushHistory(); renderPatternUI(); renderStep1UI(); draw2D(); scheduleRegenerate(50);
+      };
+    });
+  }
+}
+
+function bindPatternStudio() {
+  const withPat = (fn, delay = 40, commit = false) => {
+    const pat = getActivePatternItem()?.meta?.pattern;
+    if (!pat) return;
+    fn(pat);
+    if (commit) pushHistory();
+    renderPatternUI();
+    draw2D();
+    scheduleRegenerate(delay);
+  };
+
+  const bindRange = (id, key, valId, fmt) => {
+    const el = $(id);
+    if (!el) return;
+    el.oninput = () => {
+      const v = parseFloat(el.value);
+      if ($(valId)) $(valId).textContent = fmt(v);
+      withPat((p) => { p[key] = v; }, 80, false);
+    };
+    el.onchange = () => pushHistory();
+  };
+  bindRange("#rngPatCount", "count", "#valPatCount", (v) => String(Math.round(v)));
+  bindRange("#rngPatSpacing", "spacingMm", "#valPatSpacing", (v) => v.toFixed(1));
+  bindRange("#rngPatScale", "scale", "#valPatScale", (v) => `${Math.round(v * 100)}%`);
+  bindRange("#rngPatAngle", "angleDeg", "#valPatAngle", (v) => `${Math.round(v)}°`);
+  bindRange("#rngPatTileAngle", "tileAngleDeg", "#valPatTileAngle", (v) => `${Math.round(v)}°`);
+
+  if ($("#selPatMirror")) {
+    $("#selPatMirror").onchange = (e) => withPat((p) => { p.mirror = e.target.value; }, 40, true);
+  }
+  if ($("#selPatOrient")) {
+    $("#selPatOrient").onchange = (e) => withPat((p) => { p.orientation = e.target.value; }, 40, true);
+  }
+  if ($("#btnToggleTopInst")) {
+    $("#btnToggleTopInst").onclick = () => withPat((p) => {
+      const list = Array.isArray(p.hiddenInstances) ? [...p.hiddenInstances] : [];
+      const idx = list.indexOf(0);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(0);
+      p.hiddenInstances = list;
+    }, 40, true);
+  }
+  if ($("#btnRemovePattern")) {
+    $("#btnRemovePattern").onclick = () => {
+      const face = getFace();
+      face.items = face.items.filter((x) => x.type !== "pattern");
+      pushHistory(); renderPatternUI(); renderFaceItemsUI(); draw2D(); scheduleRegenerate(40);
+      toast("已移除活花纹");
+    };
+  }
+  if ($("#btnSaveActiveMotif")) {
+    $("#btnSaveActiveMotif").onclick = () => {
+      const pat = getActivePatternItem()?.meta?.pattern;
+      if (!pat) return;
+      const paths = pat.motifId === "custom" && pat.motifPaths?.length
+        ? pat.motifPaths
+        : buildBaseMotifPaths(pat.motifId || "leaf", pat.motifParams || {});
+      const baseName = pat.label || BASE_MOTIFS.find((b) => b.id === pat.motifId)?.name || "我的纹样";
+      const saved = saveCustomMotif({
+        name: `${baseName}·定制`,
+        paths,
+        studioShapes: pat.studioShapes || null,
+      });
+      renderPatternUI();
+      toast(`已存入我的纹样库：「${saved.name}」`);
+    };
+  }
+}
+
+/* ---- "做自己的花样" Motif Studio Dialog ---- */
+function normalizePathsToMm(paths, targetMm = 9.5) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of paths || []) {
+    for (const [x, y] of p.outer || []) {
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+  }
+  if (!isFinite(minX)) return [];
+  const bw = Math.max(0.5, maxX - minX), bh = Math.max(0.5, maxY - minY);
+  const sc = targetMm / Math.max(bw, bh);
+  const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5;
+  return paths.map((p) => ({
+    outer: (p.outer || []).map(([x, y]) => [+((x - cx) * sc).toFixed(3), +((y - cy) * sc).toFixed(3)]),
+    holes: (p.holes || []).map((h) => h.map(([x, y]) => [+((x - cx) * sc).toFixed(3), +((y - cy) * sc).toFixed(3)])),
+  }));
+}
+
+function bindMotifStudioDialog() {
+  const dlg = $("#motifStudioDialog");
+  const cvs = $("#motifStudioCanvas");
+  if (!dlg || !cvs) return;
+
+  const KIND_NAMES = { leaf: "单叶", zigzag: "折线", arch: "拱门", circle: "圆", rect: "方块", diamond: "菱形", triangle: "三角", custom: "提取图形" };
+  let shapes = [];
+  let selId = null;
+
+  const selShape = () => shapes.find((s) => s.id === selId) || null;
+
+  function renderStudioCanvas() {
+    const ctx = cvs.getContext("2d");
+    const W = cvs.width, H = cvs.height;
+    const spanMm = 16;
+    const pxPerMm = W / spanMm;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#F8F6F1";
+    ctx.fillRect(0, 0, W, H);
+
+    // 1mm grid
+    ctx.strokeStyle = "rgba(29, 77, 66, 0.08)";
+    ctx.lineWidth = 1;
+    for (let mm = -7; mm <= 7; mm++) {
+      const p = (mm + 8) * pxPerMm;
+      ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(W, p); ctx.stroke();
+    }
+    // Center axes
+    ctx.strokeStyle = "rgba(181, 134, 42, 0.35)";
+    ctx.beginPath(); ctx.moveTo(W * 0.5, 0); ctx.lineTo(W * 0.5, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, H * 0.5); ctx.lineTo(W, H * 0.5); ctx.stroke();
+
+    // Render compiled positive + cut geometry
+    const compiled = compileMotifStudioShapes(shapes);
+    ctx.save();
+    ctx.translate(W * 0.5, H * 0.5);
+    ctx.fillStyle = "#1D4D42";
+    ctx.beginPath();
+    for (const p of compiled) {
+      const trace = (ring) => {
+        if (!ring || ring.length < 3) return;
+        ctx.moveTo(ring[0][0] * pxPerMm, -ring[0][1] * pxPerMm);
+        for (let i = 1; i < ring.length; i++) ctx.lineTo(ring[i][0] * pxPerMm, -ring[i][1] * pxPerMm);
+        ctx.closePath();
+      };
+      trace(p.outer);
+      for (const h of p.holes || []) trace(h);
+    }
+    ctx.fill("evenodd");
+
+    // Highlight selected shape crosshair
+    const s = selShape();
+    if (s) {
+      ctx.strokeStyle = "#C99B3B";
+      ctx.lineWidth = 1.6;
+      const sx = (s.x || 0) * pxPerMm, sy = -(s.y || 0) * pxPerMm;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function renderStudioList() {
+    const listEl = $("#motifShapeList");
+    listEl.replaceChildren();
+    for (const s of shapes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `ms-shape-chip ${s.id === selId ? "active" : ""}`;
+      btn.textContent = `${s.name || KIND_NAMES[s.kind] || s.kind}${s.op === "cut" ? " (挖空)" : ""}${s.mirrorX ? " ⇄" : ""}`;
+      btn.onclick = () => { selId = s.id; syncStudioUI(); };
+      listEl.append(btn);
+    }
+    const insp = $("#motifShapeInspector");
+    const s = selShape();
+    insp.classList.toggle("hidden", !s);
+    if (s) {
+      $("#chkMsMirror").checked = Boolean(s.mirrorX);
+      $("#chkMsCut").checked = s.op === "cut";
+      $("#rngMsX").value = String(s.x || 0); $("#valMsX").textContent = `${Number(s.x || 0).toFixed(1)}`;
+      $("#rngMsY").value = String(s.y || 0); $("#valMsY").textContent = `${Number(s.y || 0).toFixed(1)}`;
+      $("#rngMsScale").value = String(s.scale || 1); $("#valMsScale").textContent = `${Math.round((s.scale || 1) * 100)}%`;
+      $("#rngMsRot").value = String(s.rotateDeg || 0); $("#valMsRot").textContent = `${Math.round(s.rotateDeg || 0)}°`;
+    }
+  }
+
+  function syncStudioUI() {
+    renderStudioList();
+    renderStudioCanvas();
+  }
+
+  function openStudio() {
+    const pat = getActivePatternItem()?.meta?.pattern;
+    if (pat && Array.isArray(pat.studioShapes) && pat.studioShapes.length) {
+      shapes = JSON.parse(JSON.stringify(pat.studioShapes));
+      $("#motifNameInput").value = pat.label || "我的花样";
+    } else {
+      shapes = [
+        { id: uid("ms"), kind: "leaf", name: "单叶", x: -1.8, y: 0, scale: 0.9, rotateDeg: 22, mirrorX: true, op: "add", params: { lengthMm: 5.4, widthMm: 2.5, curve: 0.14 } },
+      ];
+      $("#motifNameInput").value = "双叶芽";
+    }
+    selId = shapes[0]?.id || null;
+    syncStudioUI();
+    dlg.showModal();
+  }
+
+  $("#btnOpenMotifStudio").onclick = openStudio;
+
+  $$("#motifAddBar [data-add-shape]").forEach((b) => {
+    b.onclick = () => {
+      const kind = b.dataset.addShape;
+      const item = { id: uid("ms"), kind, name: KIND_NAMES[kind] || kind, x: 0, y: 0, scale: kind === "arch" ? 0.45 : 0.9, rotateDeg: 0, mirrorX: false, op: "add" };
+      shapes.push(item);
+      selId = item.id;
+      syncStudioUI();
+    };
+  });
+
+  $("#chkMsMirror").onchange = (e) => { const s = selShape(); if (s) { s.mirrorX = e.target.checked; if (s.mirrorX && Math.abs(s.x) < 0.2) s.x = -1.5; syncStudioUI(); } };
+  $("#chkMsCut").onchange = (e) => { const s = selShape(); if (s) { s.op = e.target.checked ? "cut" : "add"; syncStudioUI(); } };
+  $("#btnMsDup").onclick = () => {
+    const s = selShape();
+    if (!s) return;
+    const copy = structuredClone(s);
+    copy.id = uid("ms"); copy.y = +(Math.min(5.5, (copy.y || 0) + 1.5)).toFixed(1);
+    shapes.push(copy); selId = copy.id; syncStudioUI();
+  };
+  $("#btnMsDel").onclick = () => {
+    if (!selId) return;
+    shapes = shapes.filter((s) => s.id !== selId);
+    selId = shapes[shapes.length - 1]?.id || null;
+    syncStudioUI();
+  };
+
+  const bindMsRange = (id, key, valId, fmt) => {
+    $(id).oninput = (e) => {
+      const s = selShape(); if (!s) return;
+      s[key] = parseFloat(e.target.value);
+      $(valId).textContent = fmt(s[key]);
+      renderStudioCanvas();
+    };
+  };
+  bindMsRange("#rngMsX", "x", "#valMsX", (v) => v.toFixed(1));
+  bindMsRange("#rngMsY", "y", "#valMsY", (v) => v.toFixed(1));
+  bindMsRange("#rngMsScale", "scale", "#valMsScale", (v) => `${Math.round(v * 100)}%`);
+  bindMsRange("#rngMsRot", "rotateDeg", "#valMsRot", (v) => `${Math.round(v)}°`);
+
+  // Drag selected shape directly on the 16x16mm mini-canvas
+  let dragging = false;
+  cvs.addEventListener("pointerdown", (e) => {
+    const s = selShape(); if (!s) return;
+    dragging = true; cvs.setPointerCapture(e.pointerId);
+    const r = cvs.getBoundingClientRect();
+    s.x = +Math.max(-5.5, Math.min(5.5, ((e.clientX - r.left) / r.width - 0.5) * 16)).toFixed(1);
+    s.y = +Math.max(-5.5, Math.min(5.5, (0.5 - (e.clientY - r.top) / r.height) * 16)).toFixed(1);
+    syncStudioUI();
+  });
+  cvs.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const s = selShape(); if (!s) return;
+    const r = cvs.getBoundingClientRect();
+    s.x = +Math.max(-5.5, Math.min(5.5, ((e.clientX - r.left) / r.width - 0.5) * 16)).toFixed(1);
+    s.y = +Math.max(-5.5, Math.min(5.5, (0.5 - (e.clientY - r.top) / r.height) * 16)).toFixed(1);
+    syncStudioUI();
+  });
+  cvs.addEventListener("pointerup", () => { dragging = false; });
+
+  // Extract from current face icon/image
+  $("#btnMotifExtract").onclick = () => {
+    const face = getFace();
+    const src = getSelectedItem() || face.items.find((x) => x.visible !== false && (x.type === "icon" || x.type === "image"));
+    if (!src || !src.layersRaw?.length) return toast("当前面还没有可提取的图标或图片");
+    const rawPaths = src.layersRaw.flatMap((lr) => lr.paths || []);
+    const norm = normalizePathsToMm(rawPaths, 8.5);
+    if (!norm.length) return toast("未能提取有效轮廓");
+    const item = { id: uid("ms"), kind: "custom", name: src.label || "提取图形", paths: norm, x: 0, y: 0, scale: 1.0, rotateDeg: 0, mirrorX: false, op: "add" };
+    shapes = [item];
+    selId = item.id;
+    $("#motifNameInput").value = `${(src.label || "图案").slice(0, 8)}花样`;
+    syncStudioUI();
+    toast("已从当前图案提取为原始花样单元！");
+  };
+
+  // Import monochrome PNG/SVG directly into Motif Studio
+  $("#btnMotifImport").onclick = () => $("#motifFileInput").click();
+  $("#motifFileInput").onchange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const url = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(file); });
+      const { imageData } = await loadImageToCanvas(url, 512);
+      const vec = vectorizeImageData(imageData, { mode: "silhouette", removeBg: true, maxColors: 2, targetMm: 9.0 });
+      const allPaths = (vec.layers || []).flatMap((lr) => lr.paths || []);
+      const norm = normalizePathsToMm(allPaths, 8.5);
+      if (!norm.length) return toast("未识别出清晰图形，请用高对比单色图或 SVG");
+      const baseName = file.name.replace(/\.[^.]+$/, "").slice(0, 10) || "导入花样";
+      const item = { id: uid("ms"), kind: "custom", name: baseName, paths: norm, x: 0, y: 0, scale: 1.0, rotateDeg: 0, mirrorX: false, op: "add" };
+      shapes = [item];
+      selId = item.id;
+      $("#motifNameInput").value = baseName;
+      syncStudioUI();
+      toast(`已导入「${baseName}」为可重复花样单元！`);
+    } catch {
+      toast("图片解析失败，请换一张单色 PNG 或 SVG");
+    }
+  };
+
+  // Save immutable snapshot to "我的纹样" & apply immediately to active face!
+  $("#btnSaveMotifStudio").onclick = () => {
+    const paths = compileMotifStudioShapes(shapes);
+    if (!paths.length) return toast("请至少添加一个正向形状");
+    const name = ($("#motifNameInput").value || "").trim() || "我的花样";
+    const saved = saveCustomMotif({ name, paths, studioShapes: shapes });
+    const pal = state.spec.palette || ["#1F2227", "#C99B3B"];
+    const hiSlot = highContrastSlot(state.spec.slot_map?.base ?? 0, pal);
+    const prevPat = getActivePatternItem()?.meta?.pattern;
+    const nextCfg = {
+      ...(prevPat ? structuredClone(prevPat) : defaultPatternForMotif("leaf", hiSlot)),
+      motifId: "custom",
+      savedMotifId: saved.id,
+      label: saved.name,
+      motifPaths: JSON.parse(JSON.stringify(saved.paths)),
+      studioShapes: JSON.parse(JSON.stringify(shapes)),
+    };
+    dlg.close();
+    applyPatternMotifToFace(nextCfg, saved.name);
+    toast(`已保存「${saved.name}」到我的纹样库并应用到当前面！`, 3000);
+  };
+}
+
+/* ---- Dual-Intent 6-Candidate Inspiration Strip ---- */
+function closeInspirationStrip() {
+  $("#inspirationStrip")?.classList.add("hidden");
+}
+
+function buildPreviewFaceForCandidate(cand) {
+  const curFace = ensureFaceExtras(getFace());
+  const pal = cand.specPatch.palette;
+  const baseSlot = cand.specPatch.slot_map?.base ?? 0;
+  const hiSlot = highContrastSlot(baseSlot, pal);
+
+  // Foreground items: keep user content when lockContent=true, otherwise show sample composition
+  let fgItems = [];
+  if (cand.lockContent) {
+    fgItems = curFace.items
+      .filter((x) => x.visible !== false && x.type !== "pattern")
+      .map((it) => {
+        const copy = structuredClone(it);
+        if (copy.type === "image") {
+          // Keep user's uploaded image colors if palette locked, else map to nearest slot cleanly
+          for (const lr of copy.layersRaw || []) lr.slot = Math.min(pal.length - 1, lr.slot);
+        } else if (copy.type === "qr" || copy.type === "text") {
+          for (const lr of copy.layersRaw || []) lr.slot = hiSlot;
+        } else {
+          for (const lr of copy.layersRaw || []) {
+            lr.slot = Math.min(pal.length - 1, lr.slot);
+            if (pal[lr.slot] === pal[baseSlot]) lr.slot = hiSlot;
+          }
+        }
+        return copy;
+      });
+  } else if (cand.sampleContent) {
+    if (cand.sampleContent.icon) {
+      const ic = makeIconItem(cand.sampleContent.icon, hiSlot);
+      ic.transform = { x: 0, y: 0, scale: 0.72, rotateDeg: 0 };
+      fgItems.push(ic);
+    }
+  }
+
+  const items = [...fgItems];
+  if (cand.pattern) {
+    items.push({
+      id: "preview_pat",
+      type: "pattern",
+      label: "花纹",
+      layersRaw: [],
+      meta: { kind: "pattern", pattern: cand.pattern },
+      transform: defaultTf(),
+      visible: true,
+    });
+  }
+  return { items, selectedId: null, field: cand.field || { kind: "none" }, keepout: cand.keepout || { mode: "auto" } };
+}
+
+async function applyInspirationCandidate(cand) {
+  if (!cand) return;
+  const sp = cand.specPatch;
+  const oldPal = [...state.spec.palette];
+  const paletteLocked = state.inspIntent === "around" && Boolean(state.inspLocks.palette);
+  const newPal = paletteLocked ? [...oldPal] : [...sp.palette];
+  const baseSlot = sp.slot_map?.base ?? 0;
+  const hiSlot = highContrastSlot(baseSlot, newPal);
+
+  // Preserve uploaded image colors when in "around" mode and palette was NOT locked!
+  const imgLayers = cand.lockContent && !paletteLocked
+    ? Object.values(state.faces).flatMap((f) => (f.items || []).filter((it) => it.type === "image").flatMap((it) => it.layersRaw || []))
+    : [];
+  for (const lr of imgLayers) {
+    const origHex = oldPal[lr.slot];
+    if (!origHex) continue;
+    let idx = newPal.findIndex((c) => c.toUpperCase() === origHex.toUpperCase());
+    if (idx < 0 && newPal.length < 8) idx = newPal.push(origHex) - 1;
+    if (idx < 0) idx = nearestSlot(origHex, newPal);
+    lr.slot = idx;
+  }
+
+  Object.assign(state.spec, {
+    outline: sp.outline,
+    rim_style: sp.rim_style,
+    rim_count: sp.rim_count,
+    inner_ring_style: sp.inner_ring_style,
+    palette: newPal,
+    slot_map: { ...state.spec.slot_map, ...sp.slot_map },
+  });
+  state.activeTemplate = "custom";
+
+  const face = ensureFaceExtras(getFace());
+  face.field = structuredClone(cand.field || { kind: "none" });
+  face.keepout = structuredClone(cand.keepout || { mode: "auto" });
+
+  // Update pattern item without touching foreground items when lockContent=true
+  face.items = face.items.filter((x) => x.type !== "pattern");
+  if (!cand.lockContent) {
+    face.items = [];
+    if (cand.sampleContent?.icon) {
+      const ic = makeIconItem(cand.sampleContent.icon, hiSlot);
+      ic.transform = { x: 0, y: 2.2, scale: 0.68, rotateDeg: 0 };
+      face.items.push(ic);
+    }
+    if (cand.sampleContent?.text) {
+      await addTextItem(state.activeFace, cand.sampleContent.text, "straight", { fontId: "harmony", slot: hiSlot, allowWasmLazy: false });
+      if (face.items.length > 1) autoArrangeFace(state.activeFace);
+    }
+  } else {
+    // Re-ensure contrast for non-image foreground elements (text/QR/icons)
+    for (const it of face.items) {
+      if (it.type === "image") continue;
+      for (const lr of it.layersRaw || []) {
+        lr.slot = Math.min(newPal.length - 1, lr.slot);
+        if (newPal[lr.slot] === newPal[baseSlot]) lr.slot = hiSlot;
+      }
+    }
+  }
+
+  if (cand.pattern) {
+    face.items.push({
+      id: uid("pat"),
+      type: "pattern",
+      label: BASE_MOTIFS.find((b) => b.id === cand.pattern.motifId)?.name || "活花纹",
+      layersRaw: [],
+      meta: { kind: "pattern", pattern: structuredClone(cand.pattern) },
+      transform: defaultTf(),
+      visible: true,
+    });
+  }
+
+  pushHistory();
+  syncAllUI();
+  set3DCam("iso");
+  scheduleRegenerate(30);
+  toast(`已切换灵感：${cand.title}（可按 Ctrl+Z 撤销）`);
+}
+
+function renderInspirationCards(batch) {
+  const wrap = $("#inspirationCards");
+  if (!wrap) return;
+  wrap.replaceChildren();
+  const cands = batch?.candidates || [];
+  if (!cands.length) {
+    wrap.innerHTML = `<div class="insp-empty">当前锁定项过多，请放开 1 项锁定后再换一批</div>`;
+    return;
+  }
+  for (const cand of cands) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "insp-card";
+    card.title = `${cand.title} · ${cand.desc}`;
+    const cvs = document.createElement("canvas");
+    cvs.width = 128; cvs.height = 128;
+    const previewSpec = { ...state.spec, ...cand.specPatch };
+    const previewFace = buildPreviewFaceForCandidate(cand);
+    drawChipOnCanvas(cvs, state.activeFace, 128, previewSpec, previewFace);
+    const title = document.createElement("strong");
+    title.textContent = cand.familyName;
+    const sub = document.createElement("small");
+    sub.textContent = cand.desc;
+    card.append(cvs, title, sub);
+    card.onclick = () => applyInspirationCandidate(cand);
+    wrap.append(card);
+  }
+  $("#btnInspPrev")?.classList.toggle("hidden", state.inspHistory.length <= 1);
+}
+
+function refreshInspirationBatch(pushToHist = true) {
+  const batch = generateInspirationBatch({
+    intent: state.inspIntent,
+    currentSpec: state.spec,
+    currentFace: ensureFaceExtras(getFace()),
+    palettes: state.presets?.classic_palettes || [],
+    locks: state.inspLocks,
+    seenSigs: state.inspSeen,
+    maxCount: 6,
+  });
+  if (pushToHist) {
+    state.inspHistory.push(batch);
+    if (state.inspHistory.length > 10) state.inspHistory.shift();
+  }
+  renderInspirationCards(batch);
+}
+
+function syncInspirationControlsUI() {
+  $$("#inspIntentTabs [data-intent]").forEach((b) => b.classList.toggle("active", b.dataset.intent === state.inspIntent));
+  $("#inspLockChips")?.classList.toggle("hidden", state.inspIntent !== "around");
+  $$("#inspLockChips [data-lock]").forEach((b) => {
+    const on = Boolean(state.inspLocks[b.dataset.lock]);
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+}
+
+function openInspirationStrip(intent = "around") {
+  state.inspIntent = intent;
+  const curFace = ensureFaceExtras(getFace());
+  const hasProtected = curFace.items.some((x) => x.visible !== false && (x.type === "image" || x.type === "qr" || x.meta?.fieldRole));
+  if (intent === "around" && hasProtected) state.inspLocks.content = true;
+  $("#inspirationStrip")?.classList.remove("hidden");
+  syncInspirationControlsUI();
+  refreshInspirationBatch(true);
+}
+
+function bindInspirationStrip() {
+  $$("#inspIntentTabs [data-intent]").forEach((b) => {
+    b.onclick = () => {
+      state.inspIntent = b.dataset.intent;
+      syncInspirationControlsUI();
+      refreshInspirationBatch(true);
+    };
+  });
+  $$("#inspLockChips [data-lock]").forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.lock;
+      state.inspLocks[k] = !state.inspLocks[k];
+      syncInspirationControlsUI();
+      refreshInspirationBatch(true);
+    };
+  });
+  if ($("#btnInspRefresh")) $("#btnInspRefresh").onclick = () => refreshInspirationBatch(true);
+  if ($("#btnInspPrev")) {
+    $("#btnInspPrev").onclick = () => {
+      if (state.inspHistory.length <= 1) return;
+      state.inspHistory.pop();
+      renderInspirationCards(state.inspHistory[state.inspHistory.length - 1]);
+    };
+  }
+  if ($("#btnInspClose")) $("#btnInspClose").onclick = closeInspirationStrip;
+}
+
 async function init() {
   const pill = $("#wasmStatusPill");
+  const statusTxt = $("#wasmStatusText");
+  const fill = $("#wasmProgressFill");
   const setStatus = (msg, pct) => {
     if (!pill) return;
     if (pct >= 100) {
       pill.classList.add("hidden");
       return;
     }
-    pill.textContent = pct ? `${msg} ${pct}%` : msg;
+    const clamped = Math.max(8, Math.min(99, Number(pct) || 12));
+    if (statusTxt) {
+      statusTxt.textContent = pct
+        ? `首次加载 3D 引擎 ${clamped}% · 现已可自由选款`
+        : msg;
+    }
+    if (fill) fill.style.width = `${clamped}%`;
     pill.classList.remove("hidden");
   };
 
   const mode = await initBackend(setStatus);
-  if (mode === "wasm") setStatus("加载在线 3D 引擎...", 10);
+  if (mode === "wasm" && !isWasmReady()) setStatus("首次加载 3D 引擎...", 12);
 
   state.presets = await apiPresets();
   state.spec = structuredClone(state.presets.default_spec);
@@ -4721,14 +6417,26 @@ async function init() {
       const obj = JSON.parse(saved);
       if (obj.spec && obj.faces) {
         loadRecipe(obj);
-        state.history = [saved]; state.histIdx = 0;
-        syncUndoBtns(); syncAllUI(); gotoStep(1); scheduleRegenerate(40);
+        state.hasDraft = true;
+        let separatedQr = false;
+        for (const fk of ["front", "back"]) {
+          const f = getFace(fk);
+          if (f.items.some((x) => x.visible !== false && x.type === "qr") && f.items.filter((x) => x.visible !== false && x.type !== "pattern").length > 1) {
+            if (fixQrFaceAuto(fk)) separatedQr = true;
+          }
+        }
+        const snap = separatedQr ? JSON.stringify(designRecipe()) : saved;
+        state.history = [snap]; state.histIdx = 0;
+        if (separatedQr) autosave(snap);
+        syncUndoBtns(); syncAllUI(); enterLanding(); scheduleRegenerate(40);
+        if (separatedQr) toast("检测到旧草稿中图标遮挡了二维码，已自动分开放到正反两面", 3600);
         return;
       }
     } catch {}
   }
+  state.hasDraft = false;
   await applyTemplate("classic_seg");
-  gotoStep(1);
+  enterLanding();
 }
 
 init().catch((err) => {

@@ -9,7 +9,7 @@ const PYODIDE_CDNS = [
   "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/",
 ];
 
-const CORE_CACHE_VER = "16";
+const CORE_CACHE_VER = "18";
 const CORE_FILES = [
   "__init__.py",
   "mesh_utils.py",
@@ -119,7 +119,7 @@ from core.chip_presets import (
 )
 from core.chip_generator import generate_chip_model
 from core.chip_plate import generate_mixed_plate, export_mix_zip
-from core.chip_tray import generate_tray, export_tray
+from core.chip_tray import generate_tray, export_tray, plan_tray_boxes
 from core.chip_printability import check_chip_printability, auto_fix_layers, auto_optimize_spec
 from core.mesh_utils import mesh_to_stl_bytes
 from core.exporter_3mf import mesh_to_3mf_bytes
@@ -177,7 +177,7 @@ def wasm_presets():
 
 def wasm_generate(body_json):
     body = json.loads(body_json)
-    res = generate_chip_model(body, preview_batch=True)
+    res = generate_chip_model(body, preview_batch=True, fast_preview=True)
     try:
         rep = check_chip_printability(body)
     except Exception:
@@ -191,6 +191,15 @@ def wasm_generate(body_json):
         }
     res["stats"]["recommend_arachne"] = bool(rep.get("recommend_arachne", False))
     return _pack_multipart_bundle(res["parts"], res["part_colors"], {"stats": res["stats"], "printability": rep})
+
+def wasm_plan_tray(body_json):
+    body = json.loads(body_json)
+    chips = body.get("chips") or []
+    cap = int(body.get("capacity") or 20)
+    fit = str(body.get("fit") or "standard")
+    plan = plan_tray_boxes(chips, row_capacity=cap, fit=fit)
+    slim_boxes = [{k: v for k, v in b.items() if k != "representative_spec"} for b in plan["boxes"]]
+    return json.dumps({**plan, "boxes": slim_boxes}, ensure_ascii=False)
 
 def wasm_generate_tray(body_json):
     res = generate_tray(json.loads(body_json))
@@ -404,6 +413,11 @@ self.onmessage = async (ev) => {
     if (route === "generate-plate" || route === "generate-tray") {
       const buf = pyBytesToArrayBuffer(py.globals.get(route === "generate-tray" ? "wasm_generate_tray" : "wasm_generate_plate")(bodyJson));
       self.postMessage({ id, ok: true, kind: "binary", data: buf }, [buf]);
+      return;
+    }
+    if (route === "plan-tray") {
+      const jsonStr = py.globals.get("wasm_plan_tray")(bodyJson);
+      self.postMessage({ id, ok: true, kind: "json", data: JSON.parse(jsonStr) });
       return;
     }
     if (route === "autofix") {

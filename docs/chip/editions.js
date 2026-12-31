@@ -21,6 +21,14 @@ function lettering(word,top) {
       rotateDeg:(top?-1:1)*a*180/Math.PI,scale:.049});
   });
 }
+function casinoFrame(valueLen = 3) {
+  const jewel = path([[10.05,0],[11.15,1.55],[12.25,0],[11.15,-1.55]]);
+  return [
+    ink(1, ...lettering("ROYAL", true), ...lettering("CLUB", false)),
+    ink(2, band(14.05, .96), ...(valueLen < 4 ? [jewel, turn(jewel, 180)] : []),
+      ...(valueLen < 3 ? [-1, 1].flatMap(x => [-1, 1].map(y => disk(x * 10.3, y * 4.2, .64))) : [])),
+  ];
+}
 function casino(value) {
   const h=[0,12,10.6,9.45,8.1][value.length];
   const numbers=[...value].flatMap((c,i)=>transformPaths(glyphs[c],
@@ -78,15 +86,16 @@ const scenes = {
   eclipse:[ink(2,bar(0,-5,18,1.35),bar(0,-8,12,1.35)),ink(1,path(circle(0,1,9).filter(([,y])=>y>=-1)))],
 };
 const editions=[];
-function add(group,id,name,colors,rim,rimCount,art,ring="none") {
+function add(group,id,name,colors,rim,rimCount,art,ring="none",extra={}) {
   editions.push({id:"art_"+id,name,group,art,rim,rimCount,ring,edgeProfile:"round",rimWidth:4.3,
-    colors:[...new Set(colors.split(" ").map(x=>"#"+x))],slots:{base:0,core:1,rim_a:1,rim_b:group==="经典分值"?0:2,inner_ring:group==="经典分值"?2:3}});
+    colors:[...new Set(colors.split(" ").map(x=>"#"+x))],slots:{base:0,core:1,rim_a:1,rim_b:group==="经典分值"?0:2,inner_ring:group==="经典分值"?2:3}, ...extra});
 }
 for(const [value,title,color,rim,n] of [
   ["1","深海蓝","214882","segments",8],["5","绯红","AE2734","five_band",5],
   ["25","翡翠绿","106646","double_ring",8],["100","曜石黑","20212A","segments",12],
   ["500","紫罗兰","633C89","double_ring",6],["1000","赤陶橙","A74619","five_band",5]]) {
-  add("经典分值",value,title+" · "+value,"FFF6E1 "+color+" BA8734 BA8734",rim,n,casino(value),"dots");
+  add("经典分值",value,title+" · "+value,"FFF6E1 "+color+" BA8734 BA8734",rim,n,casino(value),"dots",
+    { denomValue: value, artFrame: casinoFrame(value.length) });
 }
 for (const [id,name,palette,rim] of [
   ["ridge","雪峰落日","FFEBBD 19405A EA633E FFFFF4","double_ring"],
@@ -102,4 +111,4 @@ for (const [id,name,palette] of [
   ["orbit","轨道","E7E5DE 212F44 E95636 FFFFFF"],["bloom","八瓣","EFE5CE 913D29 D75B37 F7B93D"],
   ["steps","斜律","DEE6D6 0D5449 CBB88E FFFFFF"],["eclipse","日界","F3E7CA 22283F D74D2C FFFFFF"]])
   add("极简几何",id,name,palette,"smooth",6,scenes[id]);
-export { editions };
+export { editions, casinoFrame };

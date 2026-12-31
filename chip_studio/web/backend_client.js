@@ -9,9 +9,12 @@
 
 let mode = "unknown"; // "server" | "wasm"
 let worker = null;
+let wasmReady = false;
 let msgId = 0;
 const pending = new Map();
 let progressCb = null;
+let genInFlight = false;
+let genQueued = null;
 
 // Instant presets mirror (synced identically with server.py /api/presets)
 export const STATIC_PRESETS_FALLBACK = {
@@ -115,6 +118,12 @@ function resetWorker() {
     try { worker.terminate(); } catch (_) {}
     worker = null;
   }
+  wasmReady = false;
+  genInFlight = false;
+  if (genQueued) {
+    genQueued.resolve(null);
+    genQueued = null;
+  }
   for (const job of pending.values()) {
     job.reject(new Error("在线引擎已重启，请重试"));
   }
@@ -128,7 +137,7 @@ function isFatalPyodideError(msg) {
 
 function ensureWorker() {
   if (worker) return worker;
-  worker = new Worker("./py_worker.js?v=14");
+  worker = new Worker("./py_worker.js?v=16");
   worker.onmessage = (ev) => {
     const msg = ev.data || {};
     if (msg.type === "progress") {
@@ -169,27 +178,41 @@ export function getBackendMode() {
   return mode;
 }
 
+export function isWasmReady() {
+  return mode === "server" || wasmReady;
+}
+
+function isLocalDevHost() {
+  const h = (typeof location !== "undefined" && location.hostname) || "";
+  return !h || h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h.startsWith("192.168.") || h.startsWith("10.");
+}
+
 export async function initBackend(onProgress) {
   progressCb = onProgress || null;
-  // Probe local server first with a fast timeout; fall back cleanly to Pyodide WASM on static hosts
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1200);
-    const resp = await fetch("./api/health", { cache: "no-store", signal: ctrl.signal });
-    clearTimeout(timer);
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data?.ok) {
-        mode = "server";
-        return "server";
+  // On public static hosts (e.g. GitHub Pages), skip the local server probe to save 0.5-1.2s on cold boot!
+  if (isLocalDevHost()) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 900);
+      const resp = await fetch("./api/health", { cache: "no-store", signal: ctrl.signal });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.ok) {
+          mode = "server";
+          wasmReady = true;
+          return "server";
+        }
       }
-    }
-  } catch (_) {}
+    } catch (_) {}
+  }
 
   mode = "wasm";
   ensureWorker();
-  // Warm up in background so 2D UI paints immediately
-  callWorker("init", null, "init").catch((e) => {
+  // Warm up in background so 2D felt tabletop UI paints at millisecond 0
+  callWorker("init", null, "init").then(() => {
+    wasmReady = true;
+  }).catch((e) => {
     console.warn("WASM warmup error:", e);
     if (progressCb) progressCb("引擎加载失败，请刷新重试", null);
   });
@@ -219,6 +242,32 @@ export async function apiPostJson(route, body) {
   return resp.data;
 }
 
+function runCoalescedGenerate(body) {
+  return new Promise((resolve, reject) => {
+    const exec = (reqBody, reqResolve, reqReject) => {
+      genInFlight = true;
+      callWorker("generate", reqBody)
+        .then((resp) => { wasmReady = true; reqResolve(resp.data); })
+        .catch(reqReject)
+        .finally(() => {
+          genInFlight = false;
+          if (genQueued) {
+            const next = genQueued;
+            genQueued = null;
+            exec(next.body, next.resolve, next.reject);
+          }
+        });
+    };
+    if (!genInFlight) {
+      exec(body, resolve, reject);
+    } else {
+      // Latest-wins coalescing: rapid clicks never pile up stale WASM jobs!
+      if (genQueued) genQueued.resolve(null);
+      genQueued = { body, resolve, reject };
+    }
+  });
+}
+
 export async function apiPostBinary(route, body) {
   if (mode === "server") {
     const res = await fetch(`./api/${route}`, {
@@ -228,6 +277,9 @@ export async function apiPostBinary(route, body) {
     });
     if (!res.ok) throw new Error(`请求失败 (${res.status})`);
     return res.arrayBuffer();
+  }
+  if (route === "generate") {
+    return runCoalescedGenerate(body);
   }
   const resp = await callWorker(route, body);
   return resp.data;

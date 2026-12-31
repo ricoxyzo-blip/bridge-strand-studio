@@ -533,6 +533,7 @@ void main() { fragColor = uColor; }`;
   }
 
   function setMesh(name, arrayBuffer, meta = {}) {
+    meshesHidden = false;
     const triCount = new Uint32Array(arrayBuffer, 0, 1)[0];
     const floats = new Float32Array(arrayBuffer, 4);
     const existing = meshes.find((m) => m.name === name);
@@ -565,7 +566,7 @@ void main() { fragColor = uColor; }`;
   }
 
   const roles = ["base", "core", "rim_a", "rim_b", "inner_ring", "__front", "__back"];
-  let highlight = null, picking = false;
+  let highlight = null, picking = false, meshesHidden = false;
 
   function pickPart(e) {
     const rect = canvas.getBoundingClientRect();
@@ -682,7 +683,7 @@ void main() { fragColor = uColor; }`;
     }
 
     const instances = (!picking && !highlight && !showBedGrid && stackCount > 1) ? stackCount : 1;
-    for (let inst = 0; inst < instances; inst++) {
+    if (!meshesHidden) for (let inst = 0; inst < instances; inst++) {
       const jit = instances > 1 ? STACK_JITTER[inst % STACK_JITTER.length] : [0, 0, 0];
       gl.uniform3f(meshLocs.uOffset, jit[0], jit[1], inst * stackPitchMm);
       gl.uniform1f(meshLocs.uRotZ, jit[2]);
@@ -769,6 +770,7 @@ void main() { fragColor = uColor; }`;
     pickPart,
     highlightPart: (role) => { if (highlight !== role) { highlight = role; render(); } },
     getMeshes: () => meshes,
+    setMeshesVisible: (v) => { const next = !v; if (meshesHidden !== next) { meshesHidden = next; render(); } },
     setBedPrinter: (p) => setBedPrinter(p, false),
     setShadowFootprints,
     setGridVisible: (v) => { showBedGrid = !!v; render(); },

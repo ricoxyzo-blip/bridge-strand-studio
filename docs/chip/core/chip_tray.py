@@ -1,6 +1,7 @@
-"""Half-round chip racks with removable covers, calibrated lid tolerances, and engraved labels."""
+"""Half-round chip racks with removable covers, calibrated lid tolerances, multi-box planning, and engraved labels."""
 import base64
 import io
+import math
 import zipfile
 
 from core.mesh_utils import snap_to_layer
@@ -218,6 +219,143 @@ def _generate_stand(body):
     return dict(parts=parts, part_colors=colors, stats=stats)
 
 
+def _normalize_engrave_labels(raw_labels):
+    """Map arbitrary labels (including Chinese rosters or codes like NO.004) to printable 1-4 digit engravings + mapping."""
+    engrave = []
+    mapping = []
+    for idx, raw in enumerate(raw_labels):
+        txt = str(raw if raw is not None else "").strip()
+        if txt.isascii() and txt.isdigit() and 1 <= len(txt) <= 4:
+            code = txt
+            mapped = False
+        else:
+            code = str(idx + 1)
+            mapped = True
+        engrave.append(code)
+        mapping.append({"slot": idx + 1, "engrave": code, "display": txt or code, "mapped": mapped})
+    return engrave, mapping
+
+
+def plan_tray_boxes(chip_specs, row_capacity=20, fit="standard"):
+    """Plan balanced, bed-safe physical tray boxes for a full-set manifest.
+
+    - Groups incompatible chip geometries (outline / diameter / thickness / hole / emboss) into separate box groups.
+    - Splits any SKU with qty > row_capacity across multiple rows (e.g. 35 -> 20 + 15).
+    - Computes exact max_rows_per_box so lid width <= 224mm (ELEGOO CC2 safe margin).
+    - Balances multi-box splits evenly (e.g. 6 rows when max=5 -> 3 + 3 instead of 5 + 1).
+    - Assigns numeric slot engravings for Chinese / non-numeric labels while keeping full slot mapping.
+    """
+    specs = chip_specs or []
+    cap = max(1, min(20, int(row_capacity or 20)))
+    fit_key = str(fit or "standard").lower()
+    if fit_key not in FIT_CLEARANCES:
+        fit_key = "standard"
+    clearance = FIT_CLEARANCES[fit_key]
+    wall = 2.0
+    lid_extra = round(2.0 * (wall + clearance), 2)
+
+    groups = {}
+    group_order = []
+    for idx, sp in enumerate(specs):
+        qty = max(1, int(sp.get("mix_qty", 1)))
+        outline = str(sp.get("outline") or "circle")
+        diam = round(float(sp.get("diameter_mm", 40.0)), 1)
+        thick = round(float(sp.get("thickness_mm", 3.0)), 2)
+        hole = str(sp.get("hole_style") or "none")
+        craft = str(sp.get("craft_mode") or "flush")
+        cav = str(sp.get("cavity_mode") or "none")
+        gkey = (outline, diam, thick, hole, craft, cav)
+        if gkey not in groups:
+            probe = dict(sp, plate_count=1, front_layers=[], back_layers=[])
+            st = generate_chip_model(probe)["stats"]
+            bw, bl, bt = st["bbox_mm"]
+            r = bw / 2.0 + 0.6
+            pitch = 2.0 * r + wall
+            max_rows = max(1, min(6, int((224.0 - lid_extra - wall) // pitch)))
+            groups[gkey] = {
+                "key": gkey,
+                "label": f"{outline} {diam:g}×{bt:g}mm",
+                "representative_spec": probe,
+                "pitch": pitch,
+                "max_rows": max_rows,
+                "rows": [],
+            }
+            group_order.append(gkey)
+        display_lbl = str(sp.get("tray_label") or sp.get("mix_name") or f"款式{idx + 1}").strip()
+        sku_id = str(sp.get("sku_id") or f"sku_{idx + 1}")
+        rem = qty
+        part_num = 1
+        while rem > 0:
+            take = min(cap, rem)
+            groups[gkey]["rows"].append({
+                "sku_id": sku_id,
+                "display_label": display_lbl,
+                "qty": take,
+                "part_index": part_num,
+            })
+            rem -= take
+            part_num += 1
+
+    boxes = []
+    box_index = 1
+    loaded_total = 0
+    nominal_total = 0
+    for gkey in group_order:
+        g = groups[gkey]
+        rows = g["rows"]
+        total_rows = len(rows)
+        max_rows = g["max_rows"]
+        num_boxes = max(1, math.ceil(total_rows / max_rows))
+        # Balanced distribution (e.g., 6 rows across 2 boxes -> 3 + 3; 7 rows across 2 -> 4 + 3)
+        base_n, extra_n = divmod(total_rows, num_boxes)
+        cursor = 0
+        for bi in range(num_boxes):
+            take_rows = base_n + (1 if bi < extra_n else 0)
+            chunk = rows[cursor:cursor + take_rows]
+            cursor += take_rows
+            raw_lbls = [r["display_label"] for r in chunk]
+            engrave_lbls, _ = _normalize_engrave_labels(raw_lbls)
+            box_rows = []
+            for si, (r_info, eng) in enumerate(zip(chunk, engrave_lbls), 1):
+                box_rows.append({
+                    **r_info,
+                    "slot_in_box": si,
+                    "engrave_label": eng,
+                    "label_mapped": eng != r_info["display_label"],
+                })
+            box_w = round(len(box_rows) * g["pitch"] + wall, 2)
+            lid_w = round(box_w + lid_extra, 2)
+            loaded = sum(r["qty"] for r in box_rows)
+            nom = len(box_rows) * cap
+            loaded_total += loaded
+            nominal_total += nom
+            boxes.append({
+                "box_index": box_index,
+                "group_label": g["label"],
+                "representative_spec": g["representative_spec"],
+                "row_count": len(box_rows),
+                "row_capacity": cap,
+                "loaded_qty": loaded,
+                "nominal_capacity": nom,
+                "base_width_mm": box_w,
+                "lid_width_mm": lid_w,
+                "fits_cc2": lid_w <= 224.0,
+                "rows": box_rows,
+            })
+            box_index += 1
+
+    return {
+        "group_count": len(group_order),
+        "box_count": len(boxes),
+        "total_rows": sum(b["row_count"] for b in boxes),
+        "loaded_total": loaded_total,
+        "nominal_capacity": nominal_total,
+        "row_capacity": cap,
+        "fit": fit_key,
+        "boxes": boxes,
+    }
+
+
 def generate_tray(body):
     opts = body["tray"]
     mode = str(opts.get("mode") or "tray").lower()
@@ -225,12 +363,11 @@ def generate_tray(body):
         return _generate_clicker(body)
     if mode == "stand":
         return _generate_stand(body)
-    labels = [str(v) for v in opts["labels"]]
+    raw_labels = [str(v) for v in opts["labels"]]
     count = int(opts["capacity"])
-    if len(labels) not in (2, 3, 4, 5, 6) or not 1 <= count <= 20:
-        raise ValueError("请选择 2 至 6 格，每格 1 至 20 枚")
-    if any(not v.isascii() or not v.isdigit() or len(v) > 4 for v in labels):
-        raise ValueError("面值请使用 1 至 4 位数字")
+    if not 1 <= len(raw_labels) <= 6 or not 1 <= count <= 20:
+        raise ValueError("请选择 1 至 6 格，每格 1 至 20 枚")
+    labels, slot_mapping = _normalize_engrave_labels(raw_labels)
     spec = dict(body["spec"], plate_count=1, front_layers=[], back_layers=[])
     chip = generate_chip_model(spec)["stats"]
     diameter, length, thick = chip["bbox_mm"]
@@ -323,7 +460,8 @@ def generate_tray(body):
     stats = dict(bbox_mm=[round(width, 2), round(depth, 2), round(height, 2)],
                  closed_height=closed_height, span=span, chip_mm=[diameter, round(thick, 3)],
                  lug=spec.get("hole_style") == "outer_lug", capacity=count * len(labels),
-                 fit=fit, clearance_mm=clearance)
+                 fit=fit, clearance_mm=clearance, slot_mapping=slot_mapping,
+                 engrave_labels=labels)
     if opts.get("preview") and not lid and not test_ring:
         # Send one upright silhouette. Repeat it locally, never in the print file.
         outline, hole, _, _ = build_chip_outline(float(spec.get("diameter_mm", 40))/2,
@@ -386,6 +524,29 @@ def export_tray(body):
                                  slicer_profile=profile, recipe_json=body.get("recipe_json"),
                                  thumbnail_png=thumb_bytes)
         return f"chip_display_stand_{slots}slot.3mf", data
+    if tray_opts.get("multi_box_chips"):
+        chips = tray_opts["multi_box_chips"]
+        plan = plan_tray_boxes(chips, row_capacity=int(tray_opts.get("capacity") or 20), fit=str(tray_opts.get("fit") or "standard"))
+        data = io.BytesIO()
+        map_lines = [
+            "=== 配套收纳盒与格位对照表 ===",
+            f"装入总枚数：{plan['loaded_total']} 枚 · 标准格总容量：{plan['nominal_capacity']} 枚 · 共 {plan['box_count']} 个盒",
+            "",
+        ]
+        with zipfile.ZipFile(data, "w") as archive:
+            for b in plan["boxes"]:
+                eng = [r["engrave_label"] for r in b["rows"]]
+                for lid_flag, suf in ((False, "base"), (True, "lid")):
+                    _, raw_bytes = export_tray(dict(
+                        body,
+                        spec=b["representative_spec"],
+                        tray=dict(tray_opts, labels=eng, capacity=b["row_capacity"], lid=lid_flag, set=False, test_ring=False, multi_box_chips=None),
+                    ))
+                    archive.writestr(f"box_{b['box_index']:02d}_{len(eng)}rows_{suf}.3mf", raw_bytes)
+                row_txt = "、".join(f"第{r['slot_in_box']}格(刻字 {r['engrave_label']}): {r['display_label']}×{r['qty']}枚" for r in b["rows"])
+                map_lines.append(f"盒 {b['box_index']}（{b['group_label']} · {len(b['rows'])} 排 · 装入 {b['loaded_qty']}/{b['nominal_capacity']} 枚 · 含盖宽 {b['lid_width_mm']}mm）：{row_txt}")
+            archive.writestr("tray-mapping.txt", ("\n".join(map_lines)).encode("utf-8-sig"))
+        return f"chip_boxes_{plan['box_count']}x_{plan['loaded_total']}pcs.zip", data.getvalue()
     if tray_opts.get("set"):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:

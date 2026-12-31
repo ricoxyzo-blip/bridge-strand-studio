@@ -4,11 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>筹码工坊 · 多色桌游筹码与纪念币生成器</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="preconnect" href="https://fastly.jsdelivr.net" crossorigin />
   <link rel="icon" type="image/png" href="./logos/favicon.png?v=1" />
-  <link rel="stylesheet" href="./styles.css?v=42" />
+  <link rel="stylesheet" href="./styles.css?v=46" />
   <script src="./vendor/opentype.min.js?v=1" defer></script>
 </head>
-<body>
+<body class="landing-mode">
   <!-- Full-page drag & drop hint overlay -->
   <div class="drop-overlay hidden" id="globalDropOverlay">
     <div class="drop-overlay-box">
@@ -18,50 +20,58 @@
     </div>
   </div>
 
-  <!-- Top Bar (54px) -->
+  <!-- Minimal Top Bar (52px · Sketch A) -->
   <header class="topbar">
     <div class="brand-group">
+      <button class="topbar-text-btn hidden" id="btnBackToEdit" type="button" title="返回自由编辑">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3.5 6 8l4.5 4.5"/></svg>
+        <span>返回编辑</span>
+      </button>
       <img class="brand-logo" src="./logos/elegoo_en.png?v=1" alt="ELEGOO" />
       <span class="brand-dot" aria-hidden="true"></span>
-      <span class="brand-title">筹码工坊</span>
+      <span class="brand-title" id="topbarProjectName">筹码工坊</span>
+      <button class="topbar-text-btn landing-only hidden" id="btnContinueLast" type="button" title="继续编辑上次的作品">继续上次</button>
     </div>
 
-    <!-- 4-Step Guided Flow -->
-    <nav class="step-nav" aria-label="设计步骤">
-      <button class="step-pill active" data-step="1" type="button"><b>1</b><span>款式</span></button>
-      <span class="step-sep"></span>
-      <button class="step-pill" data-step="2" type="button"><b>2</b><span>图案</span></button>
-      <span class="step-sep"></span>
-      <button class="step-pill" data-step="3" type="button"><b>3</b><span>颜色</span></button>
-      <span class="step-sep"></span>
-      <button class="step-pill" data-step="4" type="button"><b>4</b><span>打印</span></button>
-    </nav>
+    <div class="topbar-center-status hidden" id="printModeTitle">打印与导出工作区</div>
 
     <div class="top-actions">
-      <button class="icon-only-btn" id="btnUndo" type="button" title="撤销 (Ctrl+Z)" disabled>
+      <button class="topbar-text-btn landing-only" id="btnLandingProjects" type="button">我的作品</button>
+      <button class="icon-only-btn workspace-only" id="btnUndo" type="button" title="撤销 (Ctrl+Z)" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
       </button>
-      <button class="icon-only-btn" id="btnRedo" type="button" title="重做 (Ctrl+Y)" disabled>
+      <button class="icon-only-btn workspace-only" id="btnRedo" type="button" title="重做 (Ctrl+Y)" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
       </button>
-      <div class="project-menu-wrap" id="projectMenuWrap">
+      <div class="project-menu-wrap workspace-only" id="projectMenuWrap">
         <button class="topbar-text-btn" id="btnProjectMenu" type="button" aria-haspopup="menu" aria-expanded="false">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-          <span>项目</span>
+          <span>更多</span>
           <svg class="chev-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
         </button>
         <div class="project-menu-pop hidden" id="projectMenuPop" role="menu">
           <button class="menu-item-btn" id="saveProject" type="button" role="menuitem">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-            <span>保存项目</span>
+            <span>保存作品</span>
+          </button>
+          <button class="menu-item-btn" id="saveBaseplate" type="button" role="menuitem">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg>
+            <span>存为我的底版</span>
           </button>
           <button class="menu-item-btn" id="openProjects" type="button" role="menuitem">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>
-            <span>我的项目</span>
+            <span>我的作品</span>
           </button>
           <button class="menu-item-btn" id="openShareQuick" type="button" role="menuitem">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>
             <span>分享同款链接</span>
+          </button>
+          <button class="menu-item-btn" id="openTray" type="button" role="menuitem">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l9-4 9 4-9 4-9-4z"/><path d="M3 8v8l9 4 9-4V8"/><path d="M12 12v8"/></svg>
+            <span>收纳盒与配件</span>
+          </button>
+          <button class="menu-item-btn" id="btnHelp" type="button" role="menuitem">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2.1-2.4 3.5"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>
+            <span>使用说明</span>
           </button>
           <div class="menu-sep"></div>
           <button class="menu-item-btn danger" id="btnResetAll" type="button" role="menuitem" title="重置为默认设计（可按 Ctrl+Z 撤销）">
@@ -70,32 +80,46 @@
           </button>
         </div>
       </div>
-      <button class="topbar-text-btn" id="openTray" type="button" title="立式收纳盒、MX 按按乐与桌面展示架">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l9-4 9 4-9 4-9-4z"/><path d="M3 8v8l9 4 9-4V8"/><path d="M12 12v8"/></svg>
-        <span>配件盒</span>
-      </button>
-      <button class="icon-only-btn" id="btnHelp" type="button" title="使用说明">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2.1-2.4 3.5"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>
-      </button>
-      <button class="btn-primary" id="btnTopExport" type="button">
-        <span>导出</span>
-      </button>
+      <button class="btn-primary" id="btnTopExport" type="button">导出打印</button>
     </div>
   </header>
 
-  <!-- Main Workspace -->
-  <main class="workspace">
-    <!-- 3D editing stage -->
+  <!-- Main Workspace (Sketch A: Slim Left Rail + Clean 3D Stage + Single Focused Panel) -->
+  <main class="workspace" id="mainWorkspace">
+    <!-- Left Ultra-Slim Category Rail (64px · Icon + Short Label) -->
+    <nav class="studio-rail workspace-only" id="studioRail" aria-label="创作分类">
+      <button class="rail-btn active" data-rail="inspire" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 5.4L20 10.6l-5.8 2.2L12 18.2l-2.2-5.4L4 10.6l5.8-2.2L12 3z"/></svg>
+        <span>灵感</span>
+      </button>
+      <button class="rail-btn" data-rail="shape" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 20 7.5 20 16.5 12 21 4 16.5 4 7.5 12 3"/></svg>
+        <span>外形</span>
+      </button>
+      <button class="rail-btn" data-rail="pattern" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c4 3 6 7 6 11a6 6 0 1 1-12 0c0-4 2-8 6-11z"/><path d="M12 9v9"/></svg>
+        <span>花纹</span>
+      </button>
+      <button class="rail-btn" data-rail="art" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m3 17 5-4 4 3 4-4 5 5"/></svg>
+        <span>图案</span>
+      </button>
+      <button class="rail-btn" data-rail="text" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M12 6v13M8.5 19h7"/></svg>
+        <span>文字</span>
+      </button>
+      <button class="rail-btn" data-rail="color" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="9.5" cy="9.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="9.5" r="1.1" fill="currentColor"/><circle cx="9.5" cy="14.5" r="1.1" fill="currentColor"/></svg>
+        <span>配色</span>
+      </button>
+    </nav>
+
+    <!-- Clean 3D Stage -->
     <section class="felt-stage" id="feltStage">
-      <!-- Top-left minimal context badges -->
       <div class="stage-top-bar">
         <button class="issue-chip hidden" id="issueChipBtn" type="button" title="查看打印提醒">
           <span class="issue-dot"></span>
-          <span id="issueChipText">0 处提醒</span>
-        </button>
-        <button class="glass-pill-btn" id="btnCoinRef" type="button" title="叠加 1 元硬币 (Ø25mm) 大小参照">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.8" stroke-dasharray="1.8 1.5"/></svg>
-          <span>硬币参照</span>
+          <span id="issueChipText">查看打印建议</span>
         </button>
       </div>
 
@@ -141,67 +165,129 @@
       <!-- Empty face clickable prompt -->
       <button class="empty-prompt hidden" id="emptyFacePrompt" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9" stroke-dasharray="3 2.5"/><path d="M12 8v8M8 12h8"/></svg>
-        <span>点此添加图案，或直接拖入图片</span>
+        <span>空白底板 · 拖入图片，或点左侧「花纹 / 图案」开始创作</span>
       </button>
 
-      <div class="stage-actions">
+      <!-- Landing Mode Bottom Action Bar (Ultra-Clean First Open!) -->
+      <div class="landing-bar landing-only" id="landingBar">
+        <button class="landing-cta primary" id="btnLandingInspire" type="button">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="13" height="13" rx="3"/><circle cx="6.2" cy="6.2" r="1" fill="currentColor" stroke="none"/><circle cx="11.8" cy="6.2" r="1" fill="currentColor" stroke="none"/><circle cx="9" cy="9" r="1" fill="currentColor" stroke="none"/><circle cx="6.2" cy="11.8" r="1" fill="currentColor" stroke="none"/><circle cx="11.8" cy="11.8" r="1" fill="currentColor" stroke="none"/></svg>
+          <span>换一批灵感</span>
+        </button>
+        <button class="landing-cta" id="btnLandingUpload" type="button">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12.5v3a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15.5v-3"/><polyline points="13.5 7 10 3.5 6.5 7"/><line x1="10" y1="3.5" x2="10" y2="12.5"/></svg>
+          <span>上传图案</span>
+        </button>
+        <button class="landing-cta" id="btnLandingBlank" type="button">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7" stroke-dasharray="3 2.5"/><path d="M10 7v6M7 10h6"/></svg>
+          <span>从空白开始</span>
+        </button>
+        <button class="landing-cta subtle" id="btnLandingEnter" type="button">自由编辑 →</button>
+      </div>
+
+      <!-- Workspace Mode Compact Bottom Pill -->
+      <div class="stage-actions workspace-only">
+        <button class="flip-chip-btn" id="btnFlipFace" type="button" title="点击翻面编辑另一面">
+          <canvas id="flipChipMini" width="64" height="64"></canvas>
+          <span id="flipChipLabel">翻到背面</span>
+        </button>
         <button type="button" id="editArtwork">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>
           </svg>
           <span>调整图案</span>
         </button>
-      <button class="flip-chip-btn" id="btnFlipFace" type="button" title="点击翻面编辑另一面">
-        <canvas id="flipChipMini" width="64" height="64"></canvas>
-        <span id="flipChipLabel">翻到背面</span>
-      </button>
+        <button class="stage-pill-btn" id="btnOpenInspireStrip" type="button" title="打开底部 6 款灵感候选">
+          <svg class="dice-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="13" height="13" rx="3"/><circle cx="6.2" cy="6.2" r="1" fill="currentColor" stroke="none"/><circle cx="11.8" cy="11.8" r="1" fill="currentColor" stroke="none"/><circle cx="9" cy="9" r="1" fill="currentColor" stroke="none"/></svg>
+          <span>换一批灵感</span>
+        </button>
+        <div class="view-menu-wrap" id="viewMenuWrap">
+          <button class="stage-pill-btn" id="btnViewMenu" type="button" aria-haspopup="menu" aria-expanded="false">
+            <span class="pip-spinner hidden" id="pipSpinner"></span>
+            <span>视图</span>
+            <svg class="chev-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4.5 9.5 8 6l3.5 3.5"/></svg>
+          </button>
+          <div class="view-menu-pop hidden" id="viewMenuPop" role="menu">
+            <div class="view-pop-row" id="viewTools">
+              <button class="pill-btn active" id="camIsoBtn" type="button">斜视</button>
+              <button class="pill-btn" id="camFrontBtn" type="button">正面</button>
+              <button class="pill-btn" id="camBackBtn" type="button">背面</button>
+            </div>
+            <div class="view-pop-toggles">
+              <button class="menu-item-btn" id="stackViewBtn" type="button"><span>8 枚叠放预览</span></button>
+              <button class="menu-item-btn" id="btnCoinRef" type="button"><span>1 元硬币参照 (Ø25mm)</span></button>
+              <button class="menu-item-btn" id="toggleBedBtn" type="button"><span>显示 CC2 打印板</span></button>
+              <button class="menu-item-btn" id="toggleSilkBtn" type="button"><span>丝绸光泽预览</span></button>
+            </div>
+            <label class="view-clip-row" id="expanded3DTools" title="拖动剖切查看内部结构与暗槽">
+              <span>剖切</span>
+              <input type="range" id="rngClipZ" min="0.4" max="5.2" step="0.1" value="5.2" />
+            </label>
+          </div>
+        </div>
+      </div>
 
+      <!-- Bottom Dual-Intent 6-Candidate Inspiration Strip -->
+      <div class="inspiration-strip hidden" id="inspirationStrip" aria-label="灵感候选">
+        <div class="insp-head">
+          <div class="insp-intents" id="inspIntentTabs">
+            <button class="insp-tab active" data-intent="around" type="button" title="保留你上传的图片、文字和二维码，变化其余结构">围绕当前变化</button>
+            <button class="insp-tab" data-intent="fresh" type="button" title="同时变化外形、底纹、边纹、构图和配色">给我新作品</button>
+          </div>
+          <div class="insp-locks" id="inspLockChips">
+            <button class="lock-chip" data-lock="outline" type="button" aria-pressed="false">锁外形</button>
+            <button class="lock-chip" data-lock="pattern" type="button" aria-pressed="false">锁花纹</button>
+            <button class="lock-chip" data-lock="palette" type="button" aria-pressed="false">锁配色</button>
+            <button class="lock-chip active" data-lock="content" type="button" aria-pressed="true">锁内容</button>
+          </div>
+          <div class="insp-actions">
+            <button class="link-btn hidden" id="btnInspPrev" type="button">上一批</button>
+            <button class="btn-secondary btn-sm" id="btnInspRefresh" type="button">换一批</button>
+            <button class="icon-mini-close" id="btnInspClose" type="button" aria-label="收起灵感条">×</button>
+          </div>
+        </div>
+        <div class="insp-cards" id="inspirationCards"></div>
       </div>
 
       <!-- Bottom-left tiny spec badge -->
-      <div class="stage-spec-badge" id="stageSpecBadge">40 × 3.0 mm · 整圈实心芯</div>
-
-      <div id="viewTools">
-        <span class="pip-spinner hidden" id="pipSpinner"></span>
-        <button class="glass-pill-btn active" id="camIsoBtn" type="button">斜视</button>
-        <button class="glass-pill-btn" id="camFrontBtn" type="button">正面</button>
-        <button class="glass-pill-btn" id="camBackBtn" type="button">背面</button>
-        <button class="glass-pill-btn" id="stackViewBtn" type="button" title="切换 8 枚叠放预览，查看牌桌堆叠层次">叠放</button>
+      <div class="stage-spec-badge workspace-only" id="stageSpecBadge">40 × 3.0 mm · 整圈实心芯</div>
+      <div id="viewHint" class="workspace-only">拖动旋转模型 · 单击选中 · 双击改字</div>
+      <div class="wasm-status-pill hidden" id="wasmStatusPill" role="status" aria-live="polite">
+        <span class="pip-spinner" aria-hidden="true"></span>
+        <span id="wasmStatusText">首次加载 3D 引擎中 · 现已可自由选款</span>
+        <span class="wasm-progress-track" aria-hidden="true"><span class="wasm-progress-fill" id="wasmProgressFill"></span></span>
       </div>
-      <div id="viewHint">拖动转筹码 · 滚轮缩放视野</div>
-        <div class="wasm-status-pill hidden" id="wasmStatusPill">在线 3D 引擎加载中...</div>
-      <div class="expanded-3d-tools hidden" id="expanded3DTools">
-          <button class="glass-pill-btn" id="toggleBedBtn" type="button">打印板</button>
-          <button class="glass-pill-btn" id="toggleSilkBtn" type="button">丝绸光泽</button>
-          <label class="clip-slider-pill" title="拖动剖切查看内部结构与暗槽">
-            <span>剖切</span>
-            <input type="range" id="rngClipZ" min="0.4" max="5.2" step="0.1" value="5.2" />
-          </label>
+      <div class="stage-busy-pill hidden" id="stageBusyPill" role="status" aria-live="polite">
+        <span class="pip-spinner" aria-hidden="true"></span>
+        <span id="stageBusyText">正在更新 3D 细节…</span>
       </div>
     </section>
 
-    <!-- Right Docked Ivory Step Panel (352px, ZERO scrolling per step!) -->
-    <aside class="side-panel">
-      <!-- STEP 1: STYLE -->
-      <section class="step-pane" id="stepPane1">
-        <button class="dropzone quick-upload" id="quickUpload" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m3 17 5-4 4 3 4-5 5 5"/></svg>
-          <span><strong>上传我的图片</strong>点击选择、拖入或 Ctrl + V 粘贴</span>
-        </button>
-        <div class="library-actions">
-          <button id="openLibrary" type="button"><strong>模板库</strong><span>全部款式 · 分类与收藏 →</span></button>
-          <div class="dice-wrap" id="remixWrap">
-            <button id="remix" type="button" title="按所选范围随机灵感，严格使用高对比大师色板，可撤销">灵感骰子</button>
-            <button id="remixModeBtn" type="button" aria-label="选择随机范围" aria-haspopup="menu" aria-expanded="false">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
-            </button>
-            <div class="project-menu-pop hidden" id="remixMenuPop" role="menu">
-              <button class="menu-item-btn active" data-rscope="frame" type="button" role="menuitem"><span>只换外框与边纹</span></button>
-              <button class="menu-item-btn" data-rscope="palette" type="button" role="menuitem"><span>只换大师配色</span></button>
-              <button class="menu-item-btn" data-rscope="both" type="button" role="menuitem"><span>外框 + 大师配色</span></button>
-            </div>
-          </div>
+    <!-- Single Focused Right Panel (Sketch A: At most ONE open at a time!) -->
+    <aside class="side-panel workspace-only" id="sidePanel">
+      <div class="side-panel-head" id="sidePanelHead">
+        <h2 id="sidePanelTitle">灵感与模板</h2>
+        <button class="icon-mini-close" id="btnCloseSidePanel" type="button" title="收起侧栏，放大 3D 视野" aria-label="收起侧栏">×</button>
+      </div>
+
+      <!-- RAIL 1: INSPIRE -->
+      <section class="step-pane" id="railPaneInspire">
+        <div class="quick-entry-pair">
+          <button class="quick-card" id="quickUpload" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>上传图案</span>
+          </button>
+          <button class="quick-card" id="btnStartBlank" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5" stroke-dasharray="3 2.5"/><path d="M12 8.5v7M8.5 12h7"/></svg>
+            <span>空白创作</span>
+          </button>
         </div>
+
+        <div class="library-actions">
+          <button id="openLibrary" type="button"><strong>模板库</strong><span>全部分类与收藏 →</span></button>
+          <button class="btn-secondary btn-sm" id="remix" type="button" title="打开底部 6 款可对比灵感">换一批灵感</button>
+        </div>
+
         <div class="sub-tabs" id="styleTabs">
           <button class="sub-tab active" data-group="featured" type="button">精选</button>
           <button class="sub-tab" data-group="classic" type="button">经典款</button>
@@ -209,54 +295,111 @@
           <button class="sub-tab" data-group="rim" type="button">只换边框</button>
         </div>
         <div class="tpl-thumb-grid" id="templateGrid"></div>
+      </section>
 
+      <!-- RAIL 2: SHAPE -->
+      <section class="step-pane hidden" id="railPaneShape">
         <div class="field-block">
+          <div class="field-label">外形轮廓</div>
           <div id="outlineGrid" aria-label="筹码外形"></div>
+        </div>
+        <div class="field-block">
           <div class="field-label">主体尺寸 · 毫米（不含挂耳）</div>
           <div class="seg-3" id="sizePresetGrid"></div>
         </div>
-
         <div class="field-block">
-          <div class="field-label">侧面边条结构</div>
-          <div class="seg-2" id="rimModeGrid">
-            <button class="mode-card active" data-rmode="eco" type="button">
-              <strong>整圈实心芯</strong>
-              <span id="ecoSwapHint">一体防碎 · 推荐</span>
-            </button>
-            <button class="mode-card" data-rmode="full" type="button">
-              <strong>燕尾贯穿芯</strong>
-              <span id="fullSwapHint">双色贯穿 · 燕尾锁</span>
-            </button>
+          <div class="field-label">挂孔样式</div>
+          <div class="seg-3-sm" id="holeStyleGrid">
+            <button class="pill-btn active" data-hole="none" type="button">无孔</button>
+            <button class="pill-btn" data-hole="inner_hole" type="button">内孔</button>
+            <button class="pill-btn" data-hole="outer_lug" type="button">挂耳</button>
           </div>
-        </div>
-
-        <div class="field-pair-row">
-          <div class="field-block">
-            <div class="field-label">边沿工艺</div>
-            <div class="seg-2-sm" id="edgeProfileGrid">
-              <button class="pill-btn active" data-ep="chamfer" type="button">平倒角</button>
-              <button class="pill-btn" data-ep="round" type="button">圆角V槽</button>
-            </div>
-          </div>
-          <div class="field-block">
-            <div class="field-label">面层厚度</div>
-            <div class="seg-2-sm" id="inlayDepthGrid">
-              <button class="pill-btn active" data-id="0.8" type="button">均衡 0.8</button>
-              <button class="pill-btn" data-id="1.2" type="button">厚面 1.2</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="pane-foot">
-          <button class="btn-primary full" data-goto="2" type="button">下一步：放图案</button>
+          <p class="help-hint">换外形或加挂孔时，自造边纹会自动沿真实轮廓等距重排并避开挂孔。</p>
         </div>
       </section>
 
-      <!-- STEP 2: CONTENT / PATTERN -->
-      <section class="step-pane hidden" id="stepPane2">
+      <!-- RAIL 3: PATTERN (Field Partitions + Base Motifs + Live Repeat + Motif Studio) -->
+      <section class="step-pane hidden" id="railPanePattern">
+        <div class="field-block">
+          <div class="pane-head-row">
+            <span class="field-label">盘面底纹 / 分区</span>
+            <div class="mini-slot-dots" id="fieldColorDots" title="选择盘面分区颜色"></div>
+          </div>
+          <div class="chip-pill-grid" id="fieldPartitionGrid"></div>
+        </div>
+
+        <div class="field-block">
+          <div class="pane-head-row">
+            <span class="field-label">活花纹 · 原始单元</span>
+            <button class="link-btn" id="btnOpenMotifStudio" type="button">+ 做自己的花样</button>
+          </div>
+          <div class="motif-card-grid" id="baseMotifGrid"></div>
+          <div class="my-motifs-bar hidden" id="myMotifsBar">
+            <div class="field-label-row"><span>我的纹样库</span></div>
+            <div class="my-motifs-list" id="myMotifsList"></div>
+          </div>
+        </div>
+
+        <div class="pattern-editor-box hidden" id="patternEditorBox">
+          <div class="pane-head-row">
+            <strong id="activeMotifLabel">当前单元 · 单叶</strong>
+            <div class="head-mini-actions">
+              <button class="link-btn" id="btnSaveActiveMotif" type="button">存为我的纹样</button>
+              <button class="link-btn danger" id="btnRemovePattern" type="button">移除</button>
+            </div>
+          </div>
+          <div class="seg-5-sm" id="repeatModeGrid"></div>
+          <div class="pattern-params" id="patternSlidersWrap">
+            <div class="range-row" id="patCountRow"><span>份数</span><input id="rngPatCount" type="range" min="4" max="24" step="1" value="12" /><strong id="valPatCount">12</strong></div>
+            <div class="range-row hidden" id="patSpacingRow"><span>间距</span><input id="rngPatSpacing" type="range" min="1.0" max="6.0" step="0.2" value="2.2" /><strong id="valPatSpacing">2.2</strong></div>
+            <div class="range-row"><span>大小</span><input id="rngPatScale" type="range" min="0.45" max="1.9" step="0.05" value="1.0" /><strong id="valPatScale">100%</strong></div>
+            <div class="range-row"><span>倾角</span><input id="rngPatAngle" type="range" min="-90" max="90" step="5" value="25" /><strong id="valPatAngle">25°</strong></div>
+            <div class="range-row hidden" id="patTileAngleRow"><span>斜向</span><input id="rngPatTileAngle" type="range" min="-60" max="60" step="5" value="0" /><strong id="valPatTileAngle">0°</strong></div>
+            <div class="pat-sub-row">
+              <label class="mini-field"><span>镜像</span>
+                <select id="selPatMirror" class="mini-select">
+                  <option value="none">不镜像</option>
+                  <option value="alternate">交替镜像</option>
+                  <option value="flip_x">水平翻转</option>
+                </select>
+              </label>
+              <label class="mini-field" id="patOrientWrap"><span>朝向</span>
+                <select id="selPatOrient" class="mini-select">
+                  <option value="tangent">沿边贴合</option>
+                  <option value="inward">朝向圆心</option>
+                  <option value="upright">统一朝上</option>
+                </select>
+              </label>
+            </div>
+            <div class="pat-sub-row" id="motifShapeParams"></div>
+            <div class="pat-sub-row">
+              <div class="mini-slot-dots" id="patColorDots" title="切换花纹颜色"></div>
+              <button class="tiny-toggle-btn" id="btnToggleTopInst" type="button" title="单实例解绑：隐藏或恢复 12 点钟首件">隐藏 12 点首件</button>
+            </div>
+            <p class="pat-guard-note hidden" id="patGuardNote"></p>
+          </div>
+        </div>
+
+        <div class="field-block">
+          <div class="field-label">前景留白挖空（保护姓名与二维码）</div>
+          <div class="chip-pill-grid" id="keepoutModeGrid"></div>
+        </div>
+
+        <details class="adv-craft-box">
+          <summary>经典外圈边纹与内环</summary>
+          <div class="adv-craft-body">
+            <div class="border-mini-grid" id="patternBorderGrid"></div>
+            <div class="field-label" style="margin-top:8px;">内圈装饰</div>
+            <div class="seg-3-compact" id="innerRingGrid"></div>
+          </div>
+        </details>
+      </section>
+
+      <!-- RAIL 4: ARTWORK -->
+      <section class="step-pane hidden" id="railPaneArt">
         <div class="pane-head compact">
           <div class="pane-head-row">
-            <h2 id="step2FaceTitle">正面图案</h2>
+            <span class="face-pill-tag" id="step2FaceTitle">正面图案</span>
             <div class="head-mini-actions">
               <button class="link-btn" id="btnCopyToOtherFace" type="button">复制到背面</button>
               <button class="link-btn" id="btnAutoArrange" type="button">排整齐</button>
@@ -265,10 +408,9 @@
           <p id="artHint">单击筹码图案直接选中，双击文字原地修改</p>
         </div>
 
-        <div class="sub-tabs">
+        <div class="sub-tabs" id="artSrcTabs">
           <button class="sub-tab active" data-src="icon" type="button">图标</button>
           <button class="sub-tab" data-src="upload" type="button">上传图片</button>
-          <button class="sub-tab" data-src="text" type="button">文字</button>
           <button class="sub-tab" data-src="qr" type="button">二维码</button>
         </div>
 
@@ -298,7 +440,7 @@
             <input type="file" id="imgFileInput" accept=".png,.jpg,.jpeg,.webp,.svg,.3mf,image/*" class="hidden" />
             <div class="good-bad-row">
               <span class="gb-tag ok"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>扁平 Logo · 粗描边插画</span>
-              <span class="gb-tag bad"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"/></svg>复杂照片 · 大面积渐变</span>
+              <span class="gb-tag bad"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"/></svg>复杂照片 · 大面积渐变</span>
             </div>
             <div class="src-row-top sample-row-head">
               <span>12 款精选样图 · 点即印制</span>
@@ -381,30 +523,6 @@
             </div>
           </div>
 
-          <!-- Text -->
-          <div class="src-pane hidden" id="srcPanelText">
-            <input class="text-input" id="txtGraphicInput" type="text" placeholder="输入文字或分值数字" value="MAKER" />
-            <div class="font-grid" id="fontPresetGrid"></div>
-            <div class="seg-4" id="txtModeBtns">
-              <button class="pill-btn active" data-tm="straight" type="button">横排</button>
-              <button class="pill-btn" data-tm="top_arc" type="button">上弧</button>
-              <button class="pill-btn" data-tm="bot_arc" type="button">下弧</button>
-              <button class="pill-btn" data-tm="ring" type="button">一圈</button>
-            </div>
-            <div class="medallion-row">
-              <span>构图骨架</span>
-              <div class="sample-filter-pills">
-                <button class="tiny-filter-btn" data-medallion="tri" type="button" title="上弧铭文 + 中央主图 + 下弧年份">三段纪念币</button>
-                <button class="tiny-filter-btn" data-medallion="ring" type="button" title="整圈环绕字 + 中央主图">整圈环绕</button>
-                <button class="tiny-filter-btn" data-medallion="badge" type="button" title="居中主徽章">单徽章</button>
-              </div>
-            </div>
-            <div class="row-gap">
-              <button class="btn-secondary flex1 hidden" id="btnUpdateText" type="button">更新选中</button>
-              <button class="btn-primary flex1" id="btnApplyText" type="button">添加到本面</button>
-            </div>
-          </div>
-
           <!-- QR -->
           <div class="src-pane hidden" id="srcPanelQr">
             <input class="text-input" id="qrTextInput" type="text" placeholder="网址或微信号（越短越好扫）" value="https://elegoo.com" />
@@ -427,20 +545,46 @@
           </div>
           <div class="face-items-bar" id="faceItemsBar"></div>
         </div>
+      </section>
 
-        <div class="pane-foot two-btn">
-          <button class="btn-secondary" data-goto="1" type="button">上一步</button>
-          <button class="btn-primary flex1" data-goto="3" type="button">下一步：配颜色</button>
+      <!-- RAIL 5: TEXT -->
+      <section class="step-pane hidden" id="railPaneText">
+        <div class="src-pane" id="srcPanelText">
+          <input class="text-input" id="txtGraphicInput" type="text" placeholder="输入文字、姓名或分值数字" value="MAKER" />
+          <div class="font-grid" id="fontPresetGrid"></div>
+          <div class="seg-4" id="txtModeBtns">
+            <button class="pill-btn active" data-tm="straight" type="button">横排</button>
+            <button class="pill-btn" data-tm="top_arc" type="button">上弧</button>
+            <button class="pill-btn" data-tm="bot_arc" type="button">下弧</button>
+            <button class="pill-btn" data-tm="ring" type="button">一圈</button>
+          </div>
+          <div class="medallion-row">
+            <span>构图骨架</span>
+            <div class="sample-filter-pills">
+              <button class="tiny-filter-btn" data-medallion="tri" type="button" title="上弧铭文 + 中央主图 + 下弧年份">三段纪念币</button>
+              <button class="tiny-filter-btn" data-medallion="ring" type="button" title="整圈环绕字 + 中央主图">整圈环绕</button>
+              <button class="tiny-filter-btn" data-medallion="badge" type="button" title="居中主徽章">单徽章</button>
+            </div>
+          </div>
+          <div class="medallion-row">
+            <span>可替换字段</span>
+            <div class="sample-filter-pills" id="txtFieldRoleBtns">
+              <button class="tiny-filter-btn active" data-frole="" type="button" title="整套批量时保持不变">固定</button>
+              <button class="tiny-filter-btn" data-frole="denom" type="button" title="整套分值时替换此段文字">分值</button>
+              <button class="tiny-filter-btn" data-frole="name" type="button" title="批量名单时替换此段文字">姓名</button>
+              <button class="tiny-filter-btn" data-frole="code" type="button" title="批量编号时替换此段文字">编号</button>
+            </div>
+          </div>
+          <div class="row-gap">
+            <button class="btn-secondary flex1 hidden" id="btnUpdateText" type="button">更新选中</button>
+            <button class="btn-primary flex1" id="btnApplyText" type="button">添加到本面</button>
+          </div>
+          <p class="help-hint">提示：在 3D 筹码上直接双击任意文字，也可原地改字。</p>
         </div>
       </section>
 
-      <!-- STEP 3: COLORS -->
-      <section class="step-pane hidden" id="stepPane3">
-        <div class="pane-head">
-          <h2>搭配颜色</h2>
-          <p>选配色只改变筹码和边框，上传的图片单独配色</p>
-        </div>
-
+      <!-- RAIL 6: COLORS -->
+      <section class="step-pane hidden" id="railPaneColor">
         <div class="palette-thumb-grid" id="palettePresetsGrid"></div>
 
         <div class="field-block">
@@ -451,27 +595,16 @@
         <div class="warn-banner hidden" id="similarColorWarn"></div>
 
         <div class="field-block">
-          <div class="field-label">内圈装饰与质感</div>
-          <div class="seg-3-compact" id="innerRingGrid"></div>
-          <div class="seg-2" style="margin-top:8px;" id="finishModeGrid">
+          <div class="field-label">表面光泽质感</div>
+          <div class="seg-2" id="finishModeGrid">
             <button class="pill-btn active" data-finish="matte" type="button">哑光 PLA</button>
             <button class="pill-btn" data-finish="silk" type="button">丝绸光泽</button>
           </div>
         </div>
-
-        <div class="pane-foot two-btn">
-          <button class="btn-secondary" data-goto="2" type="button">上一步</button>
-          <button class="btn-primary flex1" data-goto="4" type="button">下一步：去打印</button>
-        </div>
       </section>
 
-      <!-- STEP 4: PRINT & EXPORT (Single Unified Destination!) -->
+      <!-- DEDICATED PRINT WORKSPACE -->
       <section class="step-pane hidden" id="stepPane4">
-        <div class="pane-head">
-          <h2>准备打印</h2>
-          <p>已默认开启 100% 实心、浅色先打与防串色冲料</p>
-        </div>
-
         <div class="step4-scroll">
         <div class="form-grid">
           <div class="form-row">
@@ -497,7 +630,7 @@
           </div>
           <div id="platePlan" class="hidden" aria-live="polite"></div>
           <div class="form-row">
-            <span class="field-label">混排</span>
+            <span class="field-label">整套混排</span>
             <div class="mix-inline">
               <button class="btn-secondary btn-sm" id="btnAddToPlate" type="button">+ 加入此款</button>
               <button class="btn-secondary btn-sm" id="openBatchDialog" type="button" title="一键生成整套分值，或粘贴多行名单/编号批量排盘">批量 / 整套</button>
@@ -506,58 +639,20 @@
             </div>
           </div>
           <div id="mixList" class="hidden"></div>
+          <div id="mixReconcileNote" class="mix-reconcile-note hidden" aria-live="polite"></div>
+          <label class="mini-chk hidden" id="mixIncludeTraysWrap"><input type="checkbox" id="chkMixIncludeTrays" checked /> 整套 ZIP 附带配套收纳盒与格位清单</label>
           <button id="downloadMixZip" class="btn-secondary hidden" type="button">下载全部盘和清单 · ZIP</button>
-          <div class="form-row">
-            <span class="field-label">内部夹层</span>
-            <div class="seg-5-sm" id="cavityModeBtns">
-              <button class="pill-btn active" data-cav="none" type="button">无</button>
-              <button class="pill-btn" data-cav="nfc" type="button">NFC</button>
-              <button class="pill-btn" data-cav="magnet" type="button">磁铁</button>
-              <button class="pill-btn" data-cav="coin" type="button">硬币</button>
-              <button class="pill-btn" data-cav="washer" type="button">垫片</button>
-            </div>
-          </div>
-          <div class="form-row hidden" id="washerSubRow">
-            <span class="field-label">金属芯</span>
-            <div class="washer-inline">
-              <select id="washerPresetSel" class="mini-select" aria-label="垫片或自定义金属芯规格">
-                <option value="m8">M8 垫片 Ø24.4×2.0</option>
-                <option value="m10">M10 垫片 Ø30.4×2.5</option>
-                <option value="custom">自定义金属芯</option>
-              </select>
-              <div class="custom-core-inputs hidden" id="customCoreInputs">
-                <label>Ø<input id="customCoreD" type="number" min="8" max="42" step="0.2" value="22.0" aria-label="金属芯直径" /></label>
-                <label>厚<input id="customCoreH" type="number" min="0.6" max="5.0" step="0.1" value="2.0" aria-label="金属芯厚度" /></label>
-              </div>
-            </div>
-          </div>
-          <div class="form-row">
-            <span class="field-label">穿孔与工艺</span>
-            <div class="mix-inline">
-              <div class="seg-3-sm" id="holeStyleGrid">
-                <button class="pill-btn active" data-hole="none" type="button">无孔</button>
-                <button class="pill-btn" data-hole="inner_hole" type="button">内孔</button>
-                <button class="pill-btn" data-hole="outer_lug" type="button">挂耳</button>
-              </div>
-              <select id="selCraftMode" class="mini-select" aria-label="表面工艺">
-                <option value="flush">平嵌可叠</option>
-                <option value="emboss">微凸浮雕</option>
-                <option value="deboss">凹刻槽</option>
-              </select>
-            </div>
-          </div>
-          <div class="form-row">
-            <span class="field-label">背面效果</span>
-            <div class="seg-2-sm" id="backPlateBtns">
-              <button class="pill-btn active" data-plate="textured_pei" type="button">磨砂 PEI</button>
-              <button class="pill-btn" data-plate="smooth_plate" type="button">光面</button>
-            </div>
-          </div>
         </div>
 
+        <div class="check-compact hidden" id="checkSummaryBox" role="status">
+          <span class="check-dot" id="chkDot"></span>
+          <span id="checkSummaryText">图案与排版检查通过，可导出</span>
+          <button class="link-btn hidden" id="btnOptimizeAll" type="button">一键自动修好</button>
+        </div>
+        <div id="exportWarnings" class="hidden" role="alert"></div>
+        <div id="issueDetails" class="hidden"></div>
         <div class="cavity-alert-card hidden" id="cavityAlertCard"></div>
 
-        <!-- 3 Big Honest Metrics -->
         <div class="big-stat-strip">
           <div class="big-stat"><strong id="expTime">--</strong><span>本盘预计耗时</span></div>
           <div class="big-stat"><strong id="expSwap">--</strong><span>本盘换色次数</span></div>
@@ -565,21 +660,88 @@
         </div>
         <div class="est-note" id="expWasteNote">估算值，以切片软件实际结果为准</div>
 
-        <!-- Compact Health Summary -->
-        <div class="check-compact hidden" id="checkSummaryBox" role="status">
-          <span class="check-dot" id="chkDot"></span>
-          <span id="checkSummaryText">图案检查通过</span>
-          <button class="link-btn hidden" id="btnOptimizeAll" type="button">处理细线和碎点</button>
+        <!-- COLLAPSED BY DEFAULT: Advanced Craft & Hardware Cavities -->
+        <details class="adv-craft-box" id="advCraftDetails">
+          <summary>高级工艺与内部夹层（已设最优默认）</summary>
+          <div class="adv-craft-body">
+            <div class="field-block">
+              <div class="field-label">侧面边条结构</div>
+              <div class="seg-2" id="rimModeGrid">
+                <button class="mode-card active" data-rmode="eco" type="button">
+                  <strong>整圈实心芯</strong>
+                  <span id="ecoSwapHint">一体防碎 · 推荐</span>
+                </button>
+                <button class="mode-card" data-rmode="full" type="button">
+                  <strong>燕尾贯穿芯</strong>
+                  <span id="fullSwapHint">双色贯穿 · 燕尾锁</span>
+                </button>
+              </div>
+            </div>
+            <div class="field-pair-row">
+              <div class="field-block">
+                <div class="field-label">边沿工艺</div>
+                <div class="seg-2-sm" id="edgeProfileGrid">
+                  <button class="pill-btn active" data-ep="chamfer" type="button">平倒角</button>
+                  <button class="pill-btn" data-ep="round" type="button">圆角V槽</button>
+                </div>
+              </div>
+              <div class="field-block">
+                <div class="field-label">面层厚度</div>
+                <div class="seg-2-sm" id="inlayDepthGrid">
+                  <button class="pill-btn active" data-id="0.8" type="button">均衡 0.8</button>
+                  <button class="pill-btn" data-id="1.2" type="button">厚面 1.2</button>
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <span class="field-label">内部夹层</span>
+              <div class="seg-5-sm" id="cavityModeBtns">
+                <button class="pill-btn active" data-cav="none" type="button">无</button>
+                <button class="pill-btn" data-cav="nfc" type="button">NFC</button>
+                <button class="pill-btn" data-cav="magnet" type="button">磁铁</button>
+                <button class="pill-btn" data-cav="coin" type="button">硬币</button>
+                <button class="pill-btn" data-cav="washer" type="button">垫片</button>
+              </div>
+            </div>
+            <div class="form-row hidden" id="washerSubRow">
+              <span class="field-label">金属芯</span>
+              <div class="washer-inline">
+                <select id="washerPresetSel" class="mini-select" aria-label="垫片或自定义金属芯规格">
+                  <option value="m8">M8 垫片 Ø24.4×2.0</option>
+                  <option value="m10">M10 垫片 Ø30.4×2.5</option>
+                  <option value="custom">自定义金属芯</option>
+                </select>
+                <div class="custom-core-inputs hidden" id="customCoreInputs">
+                  <label>Ø<input id="customCoreD" type="number" min="8" max="42" step="0.2" value="22.0" aria-label="金属芯直径" /></label>
+                  <label>厚<input id="customCoreH" type="number" min="0.6" max="5.0" step="0.1" value="2.0" aria-label="金属芯厚度" /></label>
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <span class="field-label">表面工艺</span>
+              <select id="selCraftMode" class="mini-select" aria-label="表面工艺">
+                <option value="flush">平嵌可叠</option>
+                <option value="emboss">微凸浮雕</option>
+                <option value="deboss">凹刻槽</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <span class="field-label">背面效果</span>
+              <div class="seg-2-sm" id="backPlateBtns">
+                <button class="pill-btn active" data-plate="textured_pei" type="button">磨砂 PEI</button>
+                <button class="pill-btn" data-plate="smooth_plate" type="button">光面</button>
+              </div>
+            </div>
+          </div>
+        </details>
         </div>
 
-        <div id="exportWarnings" class="hidden" role="alert"></div>
-        <div id="issueDetails" class="hidden"></div>
-        </div>
         <div class="pane-foot col">
           <button class="btn-primary full lg" id="btnDownload3MF" type="button">下载打印文件 (.3MF)</button>
           <div class="sub-export-links">
             <button class="link-btn" id="btnDownloadSTL" type="button">下载 .STL</button>
             <button class="link-btn" id="btnExportShowcase" type="button">导出展示图</button>
+            <button class="link-btn" id="btnPrintOpenTray" type="button">配收纳盒/展架</button>
             <button class="link-btn hidden" id="btnExportMixedPlate3MF" type="button">导出混排 .3MF</button>
           </div>
         </div>
@@ -587,8 +749,8 @@
     </aside>
   </main>
 
-  <!-- Unified Bottom Filament Bar (SINGLE source of truth for ALL colors!) -->
-  <footer class="filament-bar">
+  <!-- Unified Bottom Filament Bar -->
+  <footer class="filament-bar workspace-only">
     <span class="fb-label">全局配色</span>
     <div class="slot-strip" id="slotStrip"></div>
     <span class="fb-tip" id="fbTip">底部换色会同步修改所有使用该色的部位</span>
@@ -645,10 +807,10 @@
     <header><h2 id="helpTitle">快速上手</h2><button class="modal-close" id="btnCloseHelp" type="button" aria-label="关闭">×</button></header>
     <div class="modal-body">
       <ol class="done-steps">
-        <li><strong>选款式</strong>　精选、经典款和主题款会替换两面设计；「只换边框」保留现有图案和配色。</li>
-        <li><strong>放图案</strong>　支持选图标、传图/拖入/Ctrl + V 粘贴、输入文字或二维码；单击筹码上的图案即可选中调整，双击文字可原地改字。</li>
-        <li><strong>配颜色</strong>　点模型即可定位对应部位；底部全局配色会同步更新所有使用该耗材的部位。</li>
-        <li><strong>去打印</strong>　选数量、混排和夹层（NFC / 磁铁 / 1 元硬币），直接下载带切片参数的 .3MF。</li>
+        <li><strong>换一批灵感 / 空白创作</strong>　首屏可直接刷 6 款构图对比、上传 Logo 或从空白板起步。</li>
+        <li><strong>自造活花纹</strong>　在左侧「花纹」可选单叶、折线、拱门或进入「做自己的花样」，一键沿边/平铺/镜像，换外形自动贴合避孔。</li>
+        <li><strong>直接编辑</strong>　拖动旋转 3D 模型；单击选中元素，双击文字原地改字；点「调整图案」进入拖拽缩放。</li>
+        <li><strong>导出打印</strong>　点右上角「导出打印」进入打印工作区，按需配收纳盒与整套混排。</li>
       </ol>
       <p class="help-hint">快捷键：<code>Ctrl+Z</code> 撤销 · <code>Ctrl+Y</code> 重做 · <code>方向键</code> 微调（按住 <code>Shift</code> 每次 2mm）· <code>Alt + 拖拽</code> 复制 · <code>Delete</code> 删除 · <code>Esc</code> 退出。把导出的 .3MF 拖回页面即可继续编辑。</p>
     </div>
@@ -680,58 +842,112 @@
     </div>
   </dialog>
   <dialog id="saveDialog" class="studio-dialog" aria-labelledby="saveTitle">
-    <header><h2 id="saveTitle">保存到我的项目</h2><button class="modal-close" aria-label="关闭" type="button">×</button></header>
+    <header><h2 id="saveTitle">保存到我的作品</h2><button class="modal-close" aria-label="关闭" type="button">×</button></header>
     <form id="saveForm">
-      <label>项目名称<input id="projectName" maxlength="50" required autocomplete="off"></label>
+      <label>作品名称<input id="projectName" maxlength="50" required autocomplete="off"></label>
       <label>分类<input id="projectGroup" maxlength="20" list="knownGroups" placeholder="例如：桌游、活动纪念、客户定制"></label>
       <datalist id="knownGroups"></datalist>
       <p id="saveNote">保存在当前浏览器，包含正反面、原图、混排和收纳盒设置。</p>
-      <div><button class="btn-secondary" id="saveCopy" type="button">另存一份</button><button class="btn-primary" type="submit">保存项目</button></div>
+      <div><button class="btn-secondary" id="saveCopy" type="button">另存一份</button><button class="btn-primary" type="submit">保存作品</button></div>
     </form>
   </dialog>
-  <dialog id="batchDialog" class="studio-dialog modal-compact" aria-labelledby="batchTitle">
-    <header><h2 id="batchTitle">批量整盘排产</h2><button class="modal-close" type="button" aria-label="关闭">×</button></header>
-    <div class="modal-body">
+  <dialog id="batchDialog" class="studio-dialog modal-batch" aria-labelledby="batchTitle">
+    <header>
+      <h2 id="batchTitle">批量整套排产 · 保底版精准替换</h2>
+      <div class="head-mini-actions" style="margin-left:auto;margin-right:12px;">
+        <button class="btn-secondary btn-sm" id="btnBatchSaveBaseplate" type="button">存为我的底版</button>
+      </div>
+      <button class="modal-close" type="button" aria-label="关闭">×</button>
+    </header>
+    <div class="modal-body batch-modal-body">
+      <!-- Baseplate Preview & Target Field Confirmation -->
+      <div class="batch-base-strip">
+        <div class="batch-thumbs">
+          <figure><canvas id="batchPreviewFront" width="120" height="120"></canvas><figcaption>正面底版</figcaption></figure>
+          <figure><canvas id="batchPreviewBack" width="120" height="120"></canvas><figcaption>背面底版</figcaption></figure>
+        </div>
+        <div class="batch-field-selectors">
+          <label class="batch-field">
+            <span>正面替换哪一段文字？（保留 Logo / 弧字 / 花纹）</span>
+            <select id="batchTargetFront"></select>
+          </label>
+          <label class="batch-field">
+            <span>背面如何处理？</span>
+            <select id="batchBackMode">
+              <option value="keep">保留原背面全部设计（如二维码 / Logo）</option>
+              <option value="sync">同步替换背面已标记字段（保留其他图层）</option>
+              <option value="mirror">背面同步此文字（保留背面其他图层）</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
       <div class="sub-tabs" id="batchTabs">
         <button class="sub-tab active" data-btab="set" type="button">一键整套分值</button>
         <button class="sub-tab" data-btab="roster" type="button">粘贴名单 / 编号</button>
       </div>
+
       <div id="batchSetPane" class="batch-pane">
-        <label class="batch-field"><span>分值列表（逗号或空格分隔）</span><input id="batchDenoms" type="text" value="1, 5, 25, 100, 500" /></label>
-        <div class="batch-pair">
-          <label class="batch-field"><span>每种数量</span><input id="batchSetQty" type="number" min="1" max="50" value="4" /></label>
-          <label class="batch-field"><span>背面样式</span>
-            <select id="batchBackMode">
-              <option value="keep">保留当前背面</option>
-              <option value="mirror">与正面同面值</option>
-            </select>
-          </label>
-        </div>
-        <p class="help-hint">沿用当前筹码的外形与边纹，自动按经典桌游分值配色（白/红/绿/黑/紫/黄）整套生成并智能分盘。</p>
-        <div class="batch-actions">
-          <button class="btn-secondary" id="btnBatchOpenTray" type="button">顺便配收纳盒</button>
-          <button class="btn-primary flex1" id="btnRunBatchSet" type="button">生成整套并混排</button>
+        <div class="batch-input-row">
+          <label class="batch-field flex1"><span>分值列表（不限个数，逗号或空格分隔）</span><input id="batchDenoms" type="text" value="1, 5, 25, 100, 500" /></label>
+          <label class="batch-field" style="width:92px;"><span>每款数量</span><input id="batchSetQty" type="number" min="1" value="20" /></label>
+          <button class="btn-secondary" id="btnParseBatchSet" type="button" style="align-self:flex-end;height:38px;">解析到清单</button>
         </div>
       </div>
+
       <div id="batchRosterPane" class="batch-pane hidden">
         <div class="pane-head-row">
-          <span class="field-label">每行 1 枚筹码（自动替换主文字）</span>
+          <span class="field-label">每行 1 款（保留 001 / NO.004 与中文，不截断）</span>
           <div class="head-mini-actions">
             <button class="link-btn" id="btnFillSerial12" type="button">填 001–012</button>
             <button class="link-btn" id="btnFillTables10" type="button">填 1–10 桌</button>
           </div>
         </div>
-        <textarea id="batchRosterInput" rows="5" placeholder="粘贴多行名字、桌号或活动编号，例如：&#10;张伟&#10;李娜&#10;王磊&#10;NO.004"></textarea>
-        <div class="batch-pair">
-          <label class="batch-field"><span>每项数量</span><input id="batchRosterQty" type="number" min="1" max="20" value="1" /></label>
-          <label class="batch-field"><span>文字位置</span>
-            <select id="batchRosterSide">
-              <option value="front">替换正面文字</option>
-              <option value="both">正反双面同字</option>
-            </select>
-          </label>
+        <textarea id="batchRosterInput" rows="3" placeholder="粘贴多行名字、桌号或活动编号，例如：&#10;张伟&#10;李娜&#10;王磊&#10;NO.004"></textarea>
+        <div class="batch-input-row">
+          <label class="batch-field" style="width:110px;"><span>每项数量</span><input id="batchRosterQty" type="number" min="1" value="1" /></label>
+          <button class="btn-secondary" id="btnParseBatchRoster" type="button" style="align-self:flex-end;height:38px;">解析到清单表</button>
         </div>
-        <button class="btn-primary full" id="btnRunBatchRoster" type="button">批量生成整盘混排</button>
+      </div>
+
+      <!-- Authoritative Editable Manifest Table -->
+      <div class="batch-manifest-wrap" id="batchManifestWrap">
+        <div class="pane-head-row">
+          <strong id="batchManifestSummary">整套清单 · 0 款 · 共 0 枚</strong>
+          <div class="head-mini-actions">
+            <button class="link-btn" id="btnManifestUnifyQty" type="button">统一改数量</button>
+            <button class="link-btn" id="btnManifestAddRow" type="button">+ 添加一行</button>
+          </div>
+        </div>
+        <div class="batch-table-scroll">
+          <table class="batch-table">
+            <thead>
+              <tr>
+                <th style="width:42px;">#</th>
+                <th>分值 / 文字</th>
+                <th style="width:112px;">配色方案</th>
+                <th style="width:76px;">数量</th>
+                <th style="width:94px;">可读性</th>
+                <th style="width:58px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="batchManifestBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="batch-conflict-bar hidden" id="batchQueueConflict">
+        <span id="batchConflictText">当前混排队列已有款式</span>
+        <div class="head-mini-actions">
+          <button class="btn-secondary btn-sm" id="btnBatchAppend" type="button">追加到队列</button>
+          <button class="btn-primary btn-sm" id="btnBatchReplace" type="button">替换现有队列</button>
+          <button class="link-btn" id="btnBatchCancelConflict" type="button">取消</button>
+        </div>
+      </div>
+
+      <div class="batch-actions" id="batchNormalActions">
+        <button class="btn-secondary" id="btnBatchOpenTray" type="button">查看配套收纳盒</button>
+        <button class="btn-primary flex1" id="btnRunBatchManifest" type="button">确认清单并智能分盘</button>
       </div>
     </div>
   </dialog>
@@ -754,7 +970,12 @@
       </div>
       <div class="tray-options">
         <strong id="trayTotal"></strong>
-        <label class="tray-only half">排数<select id="trayCount"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+        <div class="tray-queue-banner hidden" id="trayQueueBanner">
+          <div id="trayQueueSummary"></div>
+          <div class="tray-box-tabs" id="trayBoxTabs"></div>
+          <button class="btn-primary btn-sm" id="btnDownloadMultiBoxZip" type="button">下载全部配套盒与清单 ZIP</button>
+        </div>
+        <label class="tray-only half">排数<select id="trayCount"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
         <label class="tray-only half">每排容量<select id="trayCapacity"></select></label>
         <label class="stand-only hidden">展示排数<select id="standSlots"><option value="1">单枚独享展架</option><option value="3">3 枚阶梯展架</option></select></label>
         <label class="half">配合松紧<select id="trayFit"><option value="tight">紧配 0.15mm</option><option value="standard" selected>标准 0.25mm</option><option value="loose">宽松 0.38mm</option></select></label>
@@ -767,12 +988,61 @@
           <button id="downloadTray" class="btn-secondary" type="button">仅下载底座 3MF</button>
           <button id="downloadFitRing" class="btn-secondary tray-only" type="button" title="仅 10mm 高、约 5 分钟打完，先试盒盖松紧">5 分钟试打环</button>
         </div>
-        <button id="saveTray" class="btn-secondary tray-only" type="button">连同筹码保存项目</button>
+        <button id="saveTray" class="btn-secondary tray-only" type="button">连同筹码保存作品</button>
       </div>
     </div>
   </dialog>
+
+  <!-- Motif Studio Dialog ("做自己的花样" 基地) -->
+  <dialog id="motifStudioDialog" class="studio-dialog modal-motif" aria-labelledby="motifStudioTitle">
+    <header>
+      <h2 id="motifStudioTitle">做自己的花样 · 原始单元工坊</h2>
+      <button class="modal-close" aria-label="关闭" type="button">×</button>
+    </header>
+    <div class="motif-studio-body">
+      <div class="motif-canvas-col">
+        <canvas id="motifStudioCanvas" width="240" height="240" aria-label="16x16mm 花样单元画布"></canvas>
+        <p class="help-hint">16 × 16 mm 网格画布 · 存为我的纹样后可在任何外形沿边/平铺复用</p>
+        <div class="motif-import-row">
+          <button class="btn-secondary btn-sm" id="btnMotifExtract" type="button" title="从当前筹码的图案提取图形单元">提取当前图案</button>
+          <button class="btn-secondary btn-sm" id="btnMotifImport" type="button" title="导入单色 SVG 或透明 PNG">导入单色图/SVG</button>
+          <input type="file" id="motifFileInput" accept=".svg,.png,.jpg,.webp,image/*" class="hidden" />
+        </div>
+      </div>
+      <div class="motif-controls-col">
+        <div class="field-label">添加基本形（支持镜像与挖空）</div>
+        <div class="motif-add-bar" id="motifAddBar">
+          <button class="pill-btn" data-add-shape="leaf" type="button">+ 单叶</button>
+          <button class="pill-btn" data-add-shape="zigzag" type="button">+ 折线</button>
+          <button class="pill-btn" data-add-shape="arch" type="button">+ 拱门</button>
+          <button class="pill-btn" data-add-shape="circle" type="button">+ 圆</button>
+          <button class="pill-btn" data-add-shape="rect" type="button">+ 方块</button>
+          <button class="pill-btn" data-add-shape="diamond" type="button">+ 菱形</button>
+          <button class="pill-btn" data-add-shape="triangle" type="button">+ 三角</button>
+        </div>
+        <div class="motif-shape-list" id="motifShapeList"></div>
+        <div class="motif-shape-inspector hidden" id="motifShapeInspector">
+          <div class="pat-sub-row">
+            <label class="mini-chk"><input type="checkbox" id="chkMsMirror" />左右镜像</label>
+            <label class="mini-chk"><input type="checkbox" id="chkMsCut" />设为挖空</label>
+            <button class="link-btn" id="btnMsDup" type="button">复制</button>
+            <button class="link-btn danger" id="btnMsDel" type="button">删除</button>
+          </div>
+          <div class="range-row"><span>水平</span><input id="rngMsX" type="range" min="-5.5" max="5.5" step="0.5" value="0" /><strong id="valMsX">0</strong></div>
+          <div class="range-row"><span>垂直</span><input id="rngMsY" type="range" min="-5.5" max="5.5" step="0.5" value="0" /><strong id="valMsY">0</strong></div>
+          <div class="range-row"><span>大小</span><input id="rngMsScale" type="range" min="0.4" max="2.0" step="0.05" value="1.0" /><strong id="valMsScale">100%</strong></div>
+          <div class="range-row"><span>旋转</span><input id="rngMsRot" type="range" min="-180" max="180" step="15" value="0" /><strong id="valMsRot">0°</strong></div>
+        </div>
+        <div class="motif-save-row">
+          <input class="text-input" id="motifNameInput" type="text" placeholder="给这个花样起个名字…" value="我的花样" />
+          <button class="btn-primary" id="btnSaveMotifStudio" type="button">存到我的纹样并应用</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <div class="toast hidden" id="toastBox"></div>
 
-  <script type="module" src="./app.js?v=59"></script>
+  <script type="module" src="./app.js?v=64"></script>
 </body>
 </html>

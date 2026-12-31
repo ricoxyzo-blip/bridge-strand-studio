@@ -44,6 +44,8 @@ WEB_FILES = [
     "font_outline.js",
     "vectorizer.js",
     "showcase_export.js",
+    "pattern_engine.js",
+    "inspiration_engine.js",
 ]
 
 WEB_DIRS = ["logos", "samples", "vendor"]

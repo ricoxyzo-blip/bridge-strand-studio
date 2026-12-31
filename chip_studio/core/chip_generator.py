@@ -890,62 +890,68 @@ def build_chip_outline(
     hole_diameter: float = 3.6,
     seg_res: int = 48,
     outline: str = "circle",
+    preview: bool = False,
 ) -> Tuple[Polygon, Optional[Polygon], Tuple[float, float] | None, float]:
     """
     Build the 2D outer chip silhouette, hole geometry, hole center, and safe inner radius offset.
     Returns (outer_poly, hole_poly, hole_center, extra_top_y).
     """
+    c_res = min(seg_res, 28) if preview else seg_res
     if outline == "circle":
-        disc = Point(0.0, 0.0).buffer(radius, resolution=seg_res)
+        disc = Point(0.0, 0.0).buffer(radius, resolution=c_res)
     else:
         # Frame surrounds the unscaled circular artwork and its inlaid accents.
         radius += 1.8
         corner = radius * .22
         if outline in ("square", "plaque"):
             w = radius * (1.48 if outline == "plaque" else 1)
-            disc = box(-w+corner, -radius+corner, w-corner, radius-corner).buffer(corner, resolution=32)
+            disc = box(-w+corner, -radius+corner, w-corner, radius-corner).buffer(corner, resolution=12 if preview else 28)
         elif outline in ("hex", "oct"):
             n = 6 if outline == "hex" else 8
             a = (radius-corner)/math.cos(math.pi/n)
             phase = math.pi/2 + math.pi/n
             disc = Polygon([(a*math.cos(phase+i*math.tau/n), a*math.sin(phase+i*math.tau/n))
-                            for i in range(n)]).buffer(corner, resolution=24)
+                            for i in range(n)]).buffer(corner, resolution=10 if preview else 20)
         elif outline == "bloom":
-            ang = np.arange(512) * math.tau/512
+            n_bloom = 112 if preview else 224
+            ang = np.arange(n_bloom) * math.tau/n_bloom
             r = radius * (1.07 + .07*np.cos(8*ang))
             disc = Polygon(np.column_stack([r*np.cos(ang), r*np.sin(ang)]))
             radius *= 1.14
         else:
             raise ValueError("未知筹码外形")
     hole_r = max(1.0, min(3.5, hole_diameter * 0.5))
+    hole_res = 16 if preview else 28
 
     if hole_style == "inner_hole":
         # Centered inside top rim area, preserving >= 1.8mm outer wall above hole
         wall_top = max(1.6, min(2.4, radius * 0.095))
         hy = radius - wall_top - hole_r
-        hole_poly = Point(0.0, hy).buffer(hole_r, resolution=28)
+        hole_poly = Point(0.0, hy).buffer(hole_r, resolution=hole_res)
         return _safe_poly(disc), _safe_poly(hole_poly), (0.0, hy), 0.0
 
     if hole_style == "outer_lug":
         # Reinforced top keyring lug similar to ELEGOO MakerChip v2 (+~6.7mm for D=40)
         lug_outer_r = hole_r + 2.5
         hy = radius + hole_r + 0.6
-        lug_circle = Point(0.0, hy).buffer(lug_outer_r, resolution=32)
+        lug_circle = Point(0.0, hy).buffer(lug_outer_r, resolution=18 if preview else 32)
         # Smooth neck bridging disc and lug so no weak notch occurs
         neck_w = lug_outer_r * 1.92
         neck = box(-neck_w * 0.5, radius - 3.0, neck_w * 0.5, hy)
         outer_raw = _safe_union([disc, lug_circle, neck])
-        outer = _safe_poly(outer_raw.buffer(0.6).buffer(-0.6)) if outer_raw is not None else _safe_poly(disc)
-        hole_poly = Point(0.0, hy).buffer(hole_r, resolution=28)
+        q_lug = 6 if preview else 12
+        outer = _safe_poly(outer_raw.buffer(0.6, quad_segs=q_lug).buffer(-0.6, quad_segs=q_lug)) if outer_raw is not None else _safe_poly(disc)
+        hole_poly = Point(0.0, hy).buffer(hole_r, resolution=hole_res)
         extra_y = (hy + lug_outer_r) - radius
         return outer, _safe_poly(hole_poly), (0.0, hy), max(0.0, extra_y)
 
     return _safe_poly(disc), None, None, 0.0
 
 
-def _framed_rim(frame, outer, width, style, count, ring, ring_width, hole):
+def _framed_rim(frame, outer, width, style, count, ring, ring_width, hole, preview=False):
     """Lay ornaments out by distance along the perimeter, starting at top centre."""
-    center = frame.buffer(-width)
+    q_buf = 6 if preview else 12
+    center = frame.buffer(-width, quad_segs=q_buf)
     try:
         band = outer.difference(center)
     except Exception:
@@ -982,26 +988,27 @@ def _framed_rim(frame, outer, width, style, count, ring, ring_width, hole):
                     tip = half if inside is None else inside
                     return Polygon([side(-half,d0),side(half,d0),side(tip,d1),side(-tip,d1)])
 
-        steps = max(4, int(frame.length/count * half * 4))
+        steps = max(3, int(frame.length/count * half * (2.4 if preview else 4.0)))
         a = np.linspace(-1, 1, steps+1)
         return Polygon([xy(u+i*half, d0) for i in a] +
                        [xy(u-i*(half if inside is None else inside), d1) for i in a])
 
     accents, ticks = [], []
-    keep = hole.buffer(1.85) if hole is not None else None
+    keep = hole.buffer(1.85, quad_segs=q_buf) if hole is not None else None
+    q_cap = 4 if preview else 8
     for i in range(count):
         u = i + (.5 if hole is not None else 0)
         mid = width/2
         if style == "semicircle":
-            accents.append(Point(xy(u, 0)).buffer(min(width-.75, frame.length/count*.32), resolution=32))
+            accents.append(Point(xy(u, 0)).buffer(min(width-.75, frame.length/count*.32), resolution=16 if preview else 32))
         elif style == "card_pips":
-            accents.append(Point(xy(u, mid)).buffer(min(mid-.4, 1.25 if i%2 else .8), resolution=24))
+            accents.append(Point(xy(u, mid)).buffer(min(mid-.4, 1.25 if i%2 else .8), resolution=12 if preview else 24))
         elif style == "double_ring":
             accents.extend(bar(u+j, .07, .6, width-.6) for j in (-.12,.12))
         elif style == "checker":
             accents.extend((bar(u-.25,.25,-.45,mid), bar(u+.25,.25,mid,width+.45)))
         elif style == "capsules":
-            accents.append(bar(u,.34,.6,width-.6).buffer(-.42).buffer(.42))
+            accents.append(bar(u,.34,.6,width-.6).buffer(-.42, quad_segs=q_cap).buffer(.42, quad_segs=q_cap))
         elif style in ("diamonds", "chevrons"):
             points = [(-.35, mid), (0,.55), (.35,mid), (0,width-.55)] if style == "diamonds" else [
                 (-.34,.6), (.07,.6), (.34,mid), (.07,width-.6), (-.34,width-.6), (-.10,mid)]
@@ -1014,7 +1021,7 @@ def _framed_rim(frame, outer, width, style, count, ring, ring_width, hole):
         v = u if ring == "accent_bars" else u+.5
         h = min(.7, width*.15)
         if ring == "dots":
-            ticks.extend(Point(xy(v+j,mid)).buffer(h, resolution=16) for j in (-.085,.085))
+            ticks.extend(Point(xy(v+j,mid)).buffer(h, resolution=8 if preview else 16) for j in (-.085,.085))
         elif ring == "dashed":
             ticks.extend(bar(v+j,.06,mid-h,mid+h) for j in (-.095,.095))
         elif ring in ("accent_bars", "dashes"):
@@ -1150,7 +1157,8 @@ def build_rim_patterns(
         elif rim_style == "capsules":
             unit = box(-width, mid - height, width, mid + height)
             corner = min(width, height) * 0.88
-            unit = unit.buffer(-corner).buffer(corner)
+            q_c = 5 if seg_res <= 32 else 8
+            unit = unit.buffer(-corner, quad_segs=q_c).buffer(corner, quad_segs=q_c)
         elif rim_style == "chevrons":
             unit = Polygon([(-width, mid + height), (width * 0.22, mid + height),
                             (width, mid), (width * 0.22, mid - height),
@@ -1471,7 +1479,7 @@ def cc2_minutes(volume_cm3, swaps, nozzle_mm, layer_height):
     return round(5 + extrusion + swaps * 1.4)
 
 
-def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[str, Any]:
+def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False, fast_preview=False) -> Dict[str, Any]:
     """
     Generate the complete parametric MakerChip 3D model, grouped by filament slot for clean
     multi-color .3MF export and WebGL2 preview.
@@ -1557,19 +1565,22 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
     s_ring = _clamp_slot(slot_map.get("inner_ring", s_base))
 
     # 1. Outer silhouette & hole
-    outer_poly, hole_poly, hole_center, extra_top_y = build_chip_outline(radius, hole_style, hole_d, outline=cfg.get("outline", "circle"))
+    seg_res_main = 28 if fast_preview else 48
+    outer_poly, hole_poly, hole_center, extra_top_y = build_chip_outline(
+        radius, hole_style, hole_d, seg_res=seg_res_main, outline=cfg.get("outline", "circle"), preview=fast_preview
+    )
     body_2d = _safe_poly(_safe_diff(outer_poly, hole_poly)) if hole_poly is not None else outer_poly
 
     # 2. Rim + inner decorative ring
     framed = cfg.get("outline", "circle") != "circle"
     if framed:
-        frame = build_chip_outline(radius, "none", outline=cfg["outline"])[0]
+        frame = build_chip_outline(radius, "none", seg_res=seg_res_main, outline=cfg["outline"], preview=fast_preview)[0]
         seam, rim_a, rim_b, inner_ring = _framed_rim(
-            frame, outer_poly, rim_width, rim_style, rim_count, inner_ring_style, inner_ring_w, hole_poly)
+            frame, outer_poly, rim_width, rim_style, rim_count, inner_ring_style, inner_ring_w, hole_poly, preview=fast_preview)
         r_inner_rim = radius - rim_width
         safe_r = r_inner_rim + 1.0
     else:
-        seam = Point(0, 0).buffer(max(8, radius-min(8, rim_width)), resolution=48)
+        seam = Point(0, 0).buffer(max(8, radius-min(8, rim_width)), resolution=seg_res_main)
         # Shift rim accents by half a sector when inner_hole is active so 12 o'clock sits cleanly in solid rim_a!
         rim_a, rim_b, r_inner_rim = build_rim_patterns(
             outer_poly,
@@ -1577,6 +1588,7 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
             rim_width,
             rim_style,
             rim_count,
+            seg_res=seg_res_main,
             phase_shift_half=hole_poly is not None,
         )
     hole_reinforced = False
@@ -1695,15 +1707,23 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
 
         c_h = min(chamfer_mm, h_seg * 0.48)
         if edge_profile == "round":
-            # True quarter-circle rounded fillet (5 smooth steps, e.g. R=0.60mm like reference chip)
+            # True quarter-circle rounded fillet (5 smooth steps on export; 2 crisp steps on interactive preview)
             r_fillet = min(chamfer_mm, h_seg * 0.48)
-            thetas = [math.pi * 0.5 * (k / 5.0) for k in range(6)]
+            n_f = 2 if fast_preview else 5
+            thetas = [math.pi * 0.5 * (k / float(n_f)) for k in range(n_f + 1)]
             if edge_side == "bottom":
                 z_levels = [z_start + r_fillet * (1.0 - math.cos(th)) for th in thetas] + [z_end]
                 insets = [r_fillet * (1.0 - math.sin(th)) for th in thetas] + [0.0]
             else:
                 z_levels = [z_start] + [z_end - r_fillet * (1.0 - math.cos(th)) for th in reversed(thetas)]
                 insets = [0.0] + [r_fillet * (1.0 - math.sin(th)) for th in reversed(thetas)]
+        elif fast_preview:
+            if edge_side == "bottom":
+                z_levels = [z_start, z_start + c_h, z_end]
+                insets = [chamfer_mm * 0.88, 0.0, 0.0]
+            else:
+                z_levels = [z_start, z_end - c_h, z_end]
+                insets = [0.0, 0.0, chamfer_mm * 0.88]
         elif edge_side == "bottom":
             z_levels = [z_start, z_start + c_h * 0.28, z_start + c_h * 0.64, z_start + c_h, z_end]
             insets = [chamfer_mm * 0.92, chamfer_mm * 0.56, chamfer_mm * 0.22, 0.0, 0.0]
@@ -1711,21 +1731,29 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
             z_levels = [z_start, z_end - c_h, z_end - c_h * 0.64, z_end - c_h * 0.28, z_end]
             insets = [0.0, 0.0, chamfer_mm * 0.22, chamfer_mm * 0.56, chamfer_mm * 0.92]
 
-        def _shift_ring_xy(xy: np.ndarray, inset: float) -> np.ndarray:
+        is_framed_outline = cfg.get("outline", "circle") != "circle"
+
+        def _ring_shift_factor(xy: np.ndarray) -> np.ndarray:
+            r = np.hypot(xy[:, 0], xy[:, 1])
+            if is_framed_outline:
+                distance = shapely.distance(shapely.points(xy), outer_poly.exterior)
+                weight = np.clip(1.0 - distance, 0.0, 1.0)
+            else:
+                weight = np.clip((r - radius + 1.0), 0.0, 1.0)
+            if hole_style == "outer_lug":
+                weight *= np.where(xy[:, 1] > 0, np.clip((np.abs(xy[:, 0]) - hole_d / 2 - 2.5) / 1.5, 0, 1), 1)
+            return weight / np.maximum(r, 1e-6)
+
+        def _shift_ring_xy(xy: np.ndarray, inset: float, factor: Optional[np.ndarray] = None) -> np.ndarray:
             if inset <= 1e-6:
                 return xy.copy()
-            # One continuous deformation for both sides of every color seam.
-            r = np.hypot(xy[:, 0], xy[:, 1])
-            weight = np.clip((r - radius + 1.0), 0.0, 1.0)
-            if cfg.get("outline", "circle") != "circle":
-                distance = shapely.distance(shapely.points(xy), outer_poly.exterior)
-                weight = np.clip(1 - distance, 0, 1)
-            if hole_style == "outer_lug":
-                # Fade the bevel into the flat neck, leaving the bore untouched.
-                weight *= np.where(xy[:, 1] > 0, np.clip((np.abs(xy[:, 0]) - hole_d / 2 - 2.5) / 1.5, 0, 1), 1)
-            return xy * (1 - inset * weight / np.maximum(r, 1e-6))[:, None]
+            if factor is None:
+                factor = _ring_shift_factor(xy)
+            return xy * (1.0 - inset * factor)[:, None]
 
         def _cap_poly_from_ring(poly_base: Polygon, inset: float) -> Optional[Polygon]:
+            if inset <= 1e-6:
+                return poly_base
             ext = _shift_ring_xy(np.asarray(list(poly_base.exterior.coords)[:-1], dtype=np.float64), inset)
             holes = [
                 _shift_ring_xy(np.asarray(list(h.coords)[:-1], dtype=np.float64), inset)
@@ -1788,8 +1816,9 @@ def generate_chip_model(spec: Dict[str, Any], *, preview_batch=False) -> Dict[st
                     arr = arr[::-1]
 
                 rings_3d = []
+                ring_fac = _ring_shift_factor(arr) if any(ins > 1e-6 for ins in insets) else None
                 for z_val, ins in zip(z_levels, insets):
-                    r_xy = _shift_ring_xy(arr, ins)
+                    r_xy = _shift_ring_xy(arr, ins, ring_fac)
                     rings_3d.append(np.column_stack([r_xy, np.full(m, z_val, dtype=np.float64)]))
                 vs_all.append(np.vstack(rings_3d))
                 idx = np.arange(m, dtype=np.int32)

@@ -20,34 +20,77 @@ def _norm_hex(col: str) -> str:
     return s[:7] if len(s) >= 7 else "#FFFFFF"
 
 
-def mixed_runs(boxes, quantities, colors, gap=4.):
-    """Fill a plate cyclically across designs, then reuse its layout while stock permits."""
+def mixed_runs(boxes, quantities, colors, gap=4., max_colors=4):
+    """Fill each plate respecting both build-bed geometry and per-plate color-slot limit (CC2=4).
+
+    Groups compatible designs by shared color affinity so multi-denomination sets never cram
+    5-7 colors onto a single 4-spool plate, while reusing identical plate layouts via repeat counts.
+    """
     remaining = list(quantities)
     if any(type(n) is not int or n < 1 for n in remaining):
         raise ValueError("每款数量必须是正整数")
+    cap_colors = max(1, int(max_colors or 4))
     runs = []
     while any(remaining):
         counts = {}
-        active = [i for i,n in enumerate(remaining) if n]
+        active = [i for i, n in enumerate(remaining) if n]
+        # Start each new plate with the remaining SKU that shares the most colors with other remaining SKUs
+        if len(active) > 1:
+            active.sort(key=lambda i: (-len(colors[i]), i))
+        plate_inks = set()
         while active:
             again = []
-            for i in active:
-                trial = {**counts, i: counts.get(i,0)+1}
-                parts = [boxes[k] for k,n in trial.items() for _ in range(n)]
-                inks = set().union(*(colors[k] for k in trial))
-                if _pack_rows(parts, gap, 176 if len(inks)>1 else 224) is None:
+            # Order candidates so designs reusing already-loaded plate colors get packed first
+            ordered = sorted(active, key=lambda idx: (len(colors[idx] - plate_inks), idx))
+            for i in ordered:
+                trial_inks = plate_inks | colors[i]
+                # Enforce hardware color limit whenever plate already has >=1 SKU
+                if counts and len(trial_inks) > cap_colors:
+                    continue
+                trial = {**counts, i: counts.get(i, 0) + 1}
+                parts = [boxes[k] for k, n in trial.items() for _ in range(n)]
+                if _pack_rows(parts, gap, 176 if len(trial_inks) > 1 else 224) is None:
                     continue
                 counts = trial
+                plate_inks = trial_inks
                 if counts[i] < remaining[i]:
                     again.append(i)
             active = again
         if not counts:
             raise ValueError("单枚外形超过打印区")
-        times = min(remaining[i]//n for i,n in counts.items())
-        runs.append(dict(items=list(counts.items()), repeat=times))
-        for i,n in counts.items():
-            remaining[i] -= times*n
+        times = min(remaining[i] // n for i, n in counts.items())
+        runs.append(dict(
+            items=sorted(counts.items()),
+            repeat=times,
+            colors=sorted(plate_inks),
+            color_count=len(plate_inks),
+            exceeds_max_colors=len(plate_inks) > cap_colors,
+        ))
+        for i, n in counts.items():
+            remaining[i] -= times * n
     return runs
+
+
+def reconcile_mix_runs(specs, runs):
+    """Build per-SKU reconciliation verifying planned_qty == requested_qty by stable sku_id."""
+    totals = [0] * len(specs)
+    for run in runs:
+        rep = int(run["repeat"])
+        for idx, n in run["items"]:
+            totals[idx] += int(n) * rep
+    summary = []
+    for idx, sp in enumerate(specs):
+        req = int(sp.get("mix_qty", 1))
+        planned = totals[idx]
+        summary.append({
+            "index": idx,
+            "sku_id": str(sp.get("sku_id") or f"sku_{idx + 1}"),
+            "name": str(sp.get("mix_name") or f"款式 {idx + 1}"),
+            "requested_qty": req,
+            "planned_qty": planned,
+            "matched": planned == req,
+        })
+    return summary
 
 
 def generate_mixed_plate(
@@ -55,10 +98,12 @@ def generate_mixed_plate(
     printer_profile: str = "elegoo_cc",
     gap_mm: float = 4.0,
     preview_batch: bool = False,
+    max_colors_per_plate: int = 4,
 ) -> Dict[str, Any]:
     """
     Generate a single build plate containing multiple distinct chip specs arranged in a neat grid.
-    Merges identical colors into unified slot parts for clean slicer import.
+    Merges identical colors into unified slot parts for clean slicer import, while splitting plates
+    so no single plate exceeds `max_colors_per_plate` (default 4 for ELEGOO CC2).
     """
     specs = chip_specs or []
     if gap_mm < 0:
@@ -71,7 +116,7 @@ def generate_mixed_plate(
     boxes = []
     cache = {}
     for sp in specs:
-        one = {k:v for k,v in sp.items() if k not in ("mix_qty","mix_name")}
+        one = {k: v for k, v in sp.items() if k not in ("mix_qty", "mix_name", "sku_id", "tray_label")}
         one["plate_count"] = 1
         one["printer_profile"] = printer_profile
         key = json.dumps(one, sort_keys=True)
@@ -89,8 +134,9 @@ def generate_mixed_plate(
     max_lh = first["layer_height"]
 
     colors = [{_norm_hex(c) for c in res["part_colors"].values()} for res in built]
-    plans = mixed_runs(boxes, [sp.get("mix_qty",1) for sp in specs], colors, gap_mm)
-    if not preview_batch and (len(plans)>1 or plans[0]["repeat"]>1):
+    plans = mixed_runs(boxes, [int(sp.get("mix_qty", 1)) for sp in specs], colors, gap_mm, max_colors=max_colors_per_plate)
+    sku_summary = reconcile_mix_runs(specs, plans)
+    if not preview_batch and (len(plans) > 1 or plans[0]["repeat"] > 1):
         raise ValueError("混排需要分盘，请先预览混排")
     ids = [i for i,n in plans[0]["items"] for _ in range(n)]
     inks = set().union(*(colors[i] for i in ids))
@@ -176,6 +222,9 @@ def generate_mixed_plate(
             "bed_fit": bed_fit,
             "plate_count": len(built),
             "mix_runs": plans,
+            "sku_summary": sku_summary,
+            "max_colors_per_plate": int(max_colors_per_plate),
+            "reconciled": all(s["matched"] for s in sku_summary),
             "chip_centers": [
                 [
                     round(float(ox), 2),
@@ -193,26 +242,93 @@ def generate_mixed_plate(
     }
 
 def export_mix_zip(body):
-    """One file per distinct plate, with a manifest of the required repeats."""
+    """One file per distinct plate (respecting 4-color limit), SKU reconciliation manifest, and optional matched tray boxes."""
     chips = body["chips"]
+    max_colors = int(body.get("max_colors_per_plate") or 4)
+    include_trays = bool(body.get("include_trays", False))
+    tray_fit = str((body.get("tray") or {}).get("fit") or "standard")
+    tray_color = str((body.get("tray") or {}).get("color") or "#326C65")
+    row_capacity = int((body.get("tray") or {}).get("capacity") or 20)
     thumb_b64 = body.get("thumbnail_png_b64")
     thumb_bytes = base64.b64decode(thumb_b64.split(",")[-1]) if isinstance(thumb_b64, str) and thumb_b64 else None
-    plans = generate_mixed_plate(chips, preview_batch=True)["stats"]["mix_runs"]
+
+    plan_stats = generate_mixed_plate(chips, preview_batch=True, max_colors_per_plate=max_colors)["stats"]
+    plans = plan_stats["mix_runs"]
+    sku_summary = plan_stats["sku_summary"]
+
     buf = io.BytesIO()
-    manifest = []
+    manifest = [
+        "=== 筹码工坊 · 整套打印与对账清单 ===",
+        f"单盘色槽上限：{max_colors} 色（ELEGOO CC2）",
+        f"总款式：{len(sku_summary)} 款 · 总枚数：{sum(s['requested_qty'] for s in sku_summary)} 枚 · 共 {sum(p['repeat'] for p in plans)} 盘",
+        "",
+        "【分盘打印计划】",
+    ]
     with zipfile.ZipFile(buf, "w") as archive:
         for number, plan in enumerate(plans, 1):
-            group = [dict(chips[i], mix_qty=n) for i,n in plan["items"]]
-            res = generate_mixed_plate(group)
+            group = [dict(chips[i], mix_qty=n) for i, n in plan["items"]]
+            res = generate_mixed_plate(group, max_colors_per_plate=max_colors)
             qty = res["stats"]["plate_count"]
-            filename = f"plate_{number:02d}_{qty}pcs_print_{plan['repeat']}x.3mf"
+            n_col = res["stats"]["color_count"]
+            filename = f"plate_{number:02d}_{qty}pcs_{n_col}col_print_{plan['repeat']}x.3mf"
             recipe = dict(body.get("recipe_json") or {}, mixed=True, plateQueue=group)
             data = mesh_to_3mf_bytes(res["verts"], res["tris"], parts=res["parts"],
                 model_name=f"ChipStudio_Plate_{number}", slicer_profile=res["slicer_profile"],
-                part_colors=res["part_colors"], multicolor=len(res["parts"])>1,
+                part_colors=res["part_colors"], multicolor=len(res["parts"]) > 1,
                 recipe_json=recipe, thumbnail_png=thumb_bytes)
             archive.writestr(filename, data)
-            items = "、".join(f"{i+1}号 {chips[i].get('mix_name','')} × {n}" for i,n in plan["items"])
-            manifest.append(f"{filename}   打印 {plan['repeat']} 次；每盘 {items}")
+            items_txt = "、".join(f"[{chips[i].get('sku_id') or f'sku_{i+1}'}] {chips[i].get('mix_name','')} × {n}" for i, n in plan["items"])
+            cols_txt = ", ".join(res["stats"]["plate_colors"])
+            manifest.append(f"{filename}  |  打印 {plan['repeat']} 次  |  {n_col} 色 ({cols_txt})  |  每盘：{items_txt}")
+
+        manifest.append("")
+        manifest.append("【逐款数量对账】")
+        for s in sku_summary:
+            ok_mark = "OK" if s["matched"] else "MISMATCH"
+            manifest.append(f"  - [{s['sku_id']}] {s['name']}: 目标 {s['requested_qty']} 枚 / 排盘合计 {s['planned_qty']} 枚 ({ok_mark})")
+
+        if include_trays:
+            from core.chip_tray import plan_tray_boxes, export_tray
+            tray_plan = plan_tray_boxes(chips, row_capacity=row_capacity, fit=tray_fit)
+            manifest.append("")
+            manifest.append("【配套收纳盒方案】")
+            manifest.append(f"装入总枚数：{tray_plan['loaded_total']} 枚 · 标准格总容量：{tray_plan['nominal_capacity']} 枚 · 共 {len(tray_plan['boxes'])} 个盒")
+            tray_map_lines = [
+                "=== 配套收纳盒与格位对照表 ===",
+                f"装入总枚数：{tray_plan['loaded_total']} 枚",
+                f"标准格总容量：{tray_plan['nominal_capacity']} 枚（每排标准 {row_capacity} 枚）",
+                "",
+            ]
+            for b in tray_plan["boxes"]:
+                box_idx = b["box_index"]
+                box_spec = b["representative_spec"]
+                engrave_labels = [r["engrave_label"] for r in b["rows"]]
+                for lid_flag, suffix in ((False, "base"), (True, "lid")):
+                    _, t_bytes = export_tray({
+                        "spec": box_spec,
+                        "thumbnail_png_b64": thumb_b64,
+                        "recipe_json": body.get("recipe_json"),
+                        "tray": {
+                            "mode": "tray",
+                            "labels": engrave_labels,
+                            "capacity": b["row_capacity"],
+                            "fit": tray_fit,
+                            "color": tray_color,
+                            "lid": lid_flag,
+                            "set": False,
+                            "test_ring": False,
+                        },
+                    })
+                    t_name = f"trays/box_{box_idx:02d}_{len(engrave_labels)}rows_{suffix}.3mf"
+                    archive.writestr(t_name, t_bytes)
+                rows_desc = "、".join(
+                    f"第{r['slot_in_box']}格(刻字 {r['engrave_label']}): {r['display_label']} × {r['qty']}枚"
+                    for r in b["rows"]
+                )
+                line = f"盒 {box_idx}（{b['group_label']} · {len(b['rows'])} 排 · 装入 {b['loaded_qty']}/{b['nominal_capacity']} 枚 · 含盖宽 {b['lid_width_mm']}mm）：{rows_desc}"
+                manifest.append("  " + line)
+                tray_map_lines.append(line)
+            archive.writestr("trays/tray-mapping.txt", ("\n".join(tray_map_lines)).encode("utf-8-sig"))
+
         archive.writestr("print-list.txt", ("\n".join(manifest)).encode("utf-8-sig"))
     return "chip_plates.zip", buf.getvalue()

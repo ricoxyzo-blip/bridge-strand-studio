@@ -869,7 +869,9 @@ function updateQrReadabilityUI(qr, fgHex, bgHex, scan = null) {
 
 function autoArrangeFace(faceKey) {
   const face = getFace(faceKey);
-  const vis = face.items.filter((x) => x.visible !== false && x.type !== "pattern");
+  const frames = face.items.filter((x) => x.visible !== false && x.meta?.editionFrame);
+  for (const fr of frames) fr.transform = editionTransform(state.spec);
+  const vis = face.items.filter((x) => x.visible !== false && x.type !== "pattern" && !x.meta?.editionFrame);
   if (!vis.length) return;
   const rMm = (state.spec?.diameter_mm || 40) * 0.5;
   const rw = state.spec?.rim_width_mm || 4.2;
@@ -3171,7 +3173,7 @@ async function applyTemplate(tplId) {
     const caption = await addTextItem("front", t.text, "straight", { fontId: "harmony", wMm: 22.0, allowWasmLazy: false });
     if (caption) caption.meta.templateCaption = true;
   }
-  if (state.faces.front.items.length > 1) autoArrangeFace("front");
+  if (state.faces.front.items.filter((x) => !x.meta?.editionFrame).length > 1) autoArrangeFace("front");
   if (t.backQr) addQrItem("back", "https://elegoo.com", "square");
   else if (t.backText) await addTextItem("back", t.backText, "straight", { fontId: "harmony", wMm: 22.0, allowWasmLazy: false });
   else if (t.backIcon) {
